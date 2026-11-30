@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-expected="89811f45331df19b2ce065e2fec86fd516a47a43"
-expected_tree="518247bc6abf66e76a982484dc557a7ef5c86329"
+expected="8a2060f869c47ae9a8489b1305566c48eb368eb8"
+expected_tree="b1761b6f3c60007ff4de9a37df72c4da109e7479"
 runtime_repo="${GROOVEMAP_RUNTIME_REPO:-../python-libraries}"
 runtime_checkout=
 
