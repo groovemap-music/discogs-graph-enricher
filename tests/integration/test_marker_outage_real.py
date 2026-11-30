@@ -114,7 +114,7 @@ async def until(predicate: Any, timeout: float) -> None:
 
 
 @pytest_asyncio.fixture
-async def stack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Stack]:
+async def stack(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> AsyncIterator[Stack]:
     """The real artists handler consuming a production-shaped queue, with Neo4j behind the proxy."""
     uri = urlsplit(os.environ["NEO4J_URI"])
     assert uri.hostname is not None
@@ -128,7 +128,8 @@ async def stack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Stack]:
         connection_acquisition_timeout=2.0,
         connection_timeout=2.0,
     )
-    processor = Neo4jBatchProcessor(driver, BatchConfig(batch_size=RECORDS * 2, flush_interval=600.0, max_hold_s=HOLD_S))
+    hold_s = getattr(request, "param", HOLD_S)
+    processor = Neo4jBatchProcessor(driver, BatchConfig(batch_size=RECORDS * 2, flush_interval=600.0, max_hold_s=hold_s))
     processor.last_flush["artists"] = time.time()
     monkeypatch.setattr(OutageBackoff, "wait", _OUTAGE_WAIT)
     monkeypatch.setattr(graphinator, "BATCH_MODE", True)
@@ -241,8 +242,12 @@ async def test_a_short_failure_at_the_end_of_a_type_loses_no_marker(stack: Stack
 
 @pytest.mark.timeout(180)
 @pytest.mark.parametrize("marker", ["file_complete", "extraction_complete"])
+@pytest.mark.parametrize("stack", [pytest.param(30.0, id="within-hold")], indirect=True)
 async def test_a_failure_inside_the_flush_retries_costs_no_requeue(stack: Stack, marker: str) -> None:
     """Neo4j returns while flush_queue is still retrying, so the first delivery lands the marker."""
+    # Keep records held through the five-second reconnect cooldown and the 1/2/4/8-second
+    # flush backoff. The other outage tests deliberately expire HOLD_S and exercise redelivery;
+    # doing so here makes the marker depend on the broker returning records between retries.
     await load_records(stack)
     await stack.proxy.cut()
     await stack.publish({"type": marker, "version": VERSION, "total_processed": RECORDS})
@@ -260,6 +265,7 @@ async def test_a_failure_inside_the_flush_retries_costs_no_requeue(stack: Stack,
         return done and artists == RECORDS
 
     await until(landed, 30)
+    assert len(stack.acquired) == RECORDS, "records expired their hold during the within-retries outage"
     assert len(stack.marker_deliveries) == 1, "the marker went back to the broker although the flush could still succeed"
 
 
