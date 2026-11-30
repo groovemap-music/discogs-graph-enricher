@@ -562,6 +562,14 @@ wrappers already in use once telemetry is configured — no code here calls them
 | `db.client.operation.duration` | `AsyncResilientNeo4jDriver.session()`, on every `graph.session(...)` use |
 | `groovemap.pipeline.reconnects` | `AsyncResilientRabbitMQ`, on each RabbitMQ reconnect |
 
+`db.client.operation.duration` is in seconds, with the runtime's explicit bucket boundaries
+from 0.1 ms to 60 s. It times the whole `graph.session(...)` block, not one statement, so a
+session held longer than 60 s counts in the `+Inf` bucket. Data recorded with an earlier
+`groovemap-runtime` pin used OpenTelemetry's default boundaries (first bounds 0, 5 and 10), so
+nearly every observation fell in the first 0-5 s bucket and its percentiles are not
+meaningful. Do not compute a percentile over a time range that spans the upgrade. These
+boundaries do not apply to the `groovemap.pipeline.*` histograms recorded by this service.
+
 ### Runtime metrics
 
 `setup_telemetry` installs `opentelemetry-instrumentation-system-metrics` with the
