@@ -63,6 +63,11 @@ image: prepare-runtime-wheel
     bash scripts/build-image.sh
     docker run --rm --entrypoint /app/.venv/bin/python discogs-graph-enricher:local -c 'import graphinator.graphinator'
     test "$(docker run --rm --entrypoint /usr/bin/id discogs-graph-enricher:local -u):$(docker run --rm --entrypoint /usr/bin/id discogs-graph-enricher:local -g)" = "1000:1000"
+    just image-deps-check
+
+# The built image's installed distributions must be exactly the set uv.lock pins.
+image-deps-check:
+    uv run python scripts/check-image-deps.py discogs-graph-enricher:local
 
 bump-preview:
     uv run python scripts/check_bump_preview.py
