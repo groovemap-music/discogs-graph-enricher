@@ -40,3 +40,12 @@ fi
 mkdir -p .build/runtime
 find .build/runtime -type f -name '*.whl' -delete
 uv build --wheel --out-dir .build/runtime "${runtime_repo}"
+# The image installs this hashed export of uv.lock. groovemap-runtime is a git source, which
+# cannot be hashed, so it is installed from the wheel built above from the reviewed tree.
+uv export \
+  --frozen \
+  --no-dev \
+  --no-emit-project \
+  --no-emit-package groovemap-runtime \
+  --output-file .build/requirements.txt \
+  >/dev/null
