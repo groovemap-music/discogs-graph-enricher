@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 AUTOMATION_CI_REVISION = "9c0473aa7042f4cd78939d4a4e8254af879c501d"
-AUTOMATION_RELEASE_REVISION = "9c0473aa7042f4cd78939d4a4e8254af879c501d"
+AUTOMATION_RELEASE_REVISION = "63ea12036e3200aaf25c4816499f921ceeb76ffb"
 PYTHON_LIBRARIES_REVISION = "8a2060f869c47ae9a8489b1305566c48eb368eb8"
 
 
@@ -100,6 +100,25 @@ def test_release_is_tag_only_attested_and_repository_named() -> None:
         "groovemap_ci_app_private_key",
     ):
         assert marker not in workflow.lower()
+
+
+def test_every_published_image_is_a_multi_platform_index() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    jobs = re.split(r"^  (?=[a-zA-Z0-9_-]+:\s*$)", workflow.split("jobs:\n", 1)[1], flags=re.MULTILINE)
+    publishing = [job for job in jobs if "publish-image: true" in job]
+
+    assert publishing
+    for job in publishing:
+        assert re.findall(r"^      platforms: (.+)$", job, re.MULTILINE) == ["linux/amd64,linux/arm64"]
+
+
+def test_image_inputs_do_not_depend_on_the_release_command() -> None:
+    # The multi-platform image jobs run only setup-command and prepare-image-command,
+    # so the Dockerfile must not copy anything that release-command builds.
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    sources = [source for line in dockerfile.splitlines() if line.startswith("COPY ") and "--from=" not in line for source in line.split()[1:-1]]
+
+    assert sorted(sources) == [".build/runtime/*.whl", "LICENSE", "README.md", "graphinator/", "pyproject.toml"]
 
 
 def test_required_regression_suites_remain_in_the_full_gate() -> None:
