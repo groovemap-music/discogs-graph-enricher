@@ -7,7 +7,7 @@ OpenTelemetry conventions.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from common import telemetry
@@ -43,6 +43,15 @@ class FakeMessage:
             self.exchange = exchange
 
 
+def _landing_bucket(point: Any) -> tuple[float, float]:
+    """Return the (lower, upper] explicit-bucket bounds that hold the point's one observation."""
+    [index] = [i for i, count in enumerate(point.bucket_counts) if count]
+    bounds = list(point.explicit_bounds)
+    lower = bounds[index - 1] if index > 0 else 0.0
+    upper = bounds[index] if index < len(bounds) else float("inf")
+    return lower, upper
+
+
 class TestEntityFor:
     """entity_for maps the plural queue names to the singular `entity` attribute value."""
 
@@ -70,6 +79,13 @@ class TestRecordMessage:
         [point] = collector.points(gm_telemetry.PIPELINE_MESSAGE_DURATION)
         assert point.sum == pytest.approx(0.25)
 
+    def test_duration_uses_seconds_scale_buckets(self, collector: Collector) -> None:
+        gm_telemetry.record_message("artist", "processed", 0.030)
+
+        [point] = collector.points(gm_telemetry.PIPELINE_MESSAGE_DURATION)
+        assert _landing_bucket(point) == (0.025, 0.05)
+        assert max(point.explicit_bounds) >= 600.0
+
     def test_outcome_is_a_closed_set_of_three_values(self, collector: Collector) -> None:
         for outcome in ("processed", "skipped", "failed"):
             gm_telemetry.record_message("release", outcome, 0.1)
@@ -93,6 +109,13 @@ class TestRecordBatchFlush:
         assert duration_attrs == {"store": "neo4j", "entity": "release", "outcome": "processed"}
         [duration_point] = collector.points(gm_telemetry.PIPELINE_BATCH_FLUSH_DURATION)
         assert duration_point.sum == pytest.approx(1.5)
+
+    def test_flush_duration_uses_seconds_scale_buckets(self, collector: Collector) -> None:
+        gm_telemetry.record_batch_flush("artist", "processed", 10, 0.030)
+
+        [point] = collector.points(gm_telemetry.PIPELINE_BATCH_FLUSH_DURATION)
+        assert _landing_bucket(point) == (0.025, 0.05)
+        assert max(point.explicit_bounds) >= 600.0
 
     def test_failed_outcome_is_distinguished_from_processed(self, collector: Collector) -> None:
         gm_telemetry.record_batch_flush("artist", "processed", 10, 0.2)
