@@ -6,8 +6,10 @@ the locked Ruff formatting and lint capabilities plus promoted-contract validati
 and installation, MIT metadata, the narrowly named secret scan, and a version-bump
 preview. `just audit` performs the network-backed Python vulnerability audit.
 
-`just image` builds `discogs-graph-enricher:local`, verifies its installed service import, and
-checks its numeric non-root runtime identity. `just release-dry-run` produces local checksums,
+`just image` builds `discogs-graph-enricher:local`, installing its dependencies from a hashed
+export of `uv.lock` that `just prepare-runtime-wheel` writes. It then verifies the installed service
+import and the numeric non-root runtime identity, and `just image-deps-check` verifies that the
+image holds exactly the distributions `uv.lock` pins. `just release-dry-run` produces local checksums,
 an SBOM, third-party notices, and provenance without creating a tag, upload, release, or
 repository setting.
 

@@ -53,3 +53,25 @@ def test_healthcheck_honours_health_port_with_role_default() -> None:
     healthcheck = next(line for line in _instructions() if line.startswith("HEALTHCHECK "))
     assert "os.environ.get('HEALTH_PORT', '8001')" in healthcheck
     assert "EXPOSE 8001" in _instructions()
+
+
+def test_dependencies_are_installed_from_the_hashed_lock_export() -> None:
+    installs = [command.strip() for line in _instructions() if line.startswith("RUN ") for command in line.split("&&")]
+    installs = [command.removeprefix("RUN ") for command in installs if "uv pip install" in command]
+
+    assert installs == [
+        "uv pip install --python /app/.venv/bin/python --require-hashes --requirements /wheels/requirements.txt",
+        # Only the two source-built distributions, and neither may pull anything in.
+        "uv pip install --python /app/.venv/bin/python --no-deps /wheels/*.whl .",
+    ]
+    assert "uv pip check --python /app/.venv/bin/python" in DOCKERFILE
+
+
+def test_lock_export_is_frozen_and_keeps_hashes() -> None:
+    script = (ROOT / "scripts" / "prepare-runtime-wheel.sh").read_text()
+    export = script[script.index("uv export") :].replace("\\\n", " ").splitlines()[0].split()
+
+    for flag in ("--frozen", "--no-dev", "--no-emit-project"):
+        assert flag in export
+    assert export[export.index("--output-file") + 1] == ".build/requirements.txt"
+    assert "--no-hashes" not in export
