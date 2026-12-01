@@ -8,12 +8,14 @@ RUN pip install --no-cache-dir uv==0.13.7
 WORKDIR /app
 
 COPY .build/runtime/*.whl /wheels/
+COPY .build/requirements.txt /wheels/
 COPY pyproject.toml README.md LICENSE ./
 COPY graphinator/ ./graphinator/
 
 RUN uv venv /app/.venv && \
-    uv pip install --python /app/.venv/bin/python "/wheels/$(basename "$(find /wheels -name '*.whl' -print -quit)")[neo4j,otel,rabbitmq]" && \
-    uv pip install --python /app/.venv/bin/python --no-deps . && \
+    uv pip install --python /app/.venv/bin/python --require-hashes --requirements /wheels/requirements.txt && \
+    uv pip install --python /app/.venv/bin/python --no-deps /wheels/*.whl . && \
+    uv pip check --python /app/.venv/bin/python && \
     find /app/.venv -type f -name '*.py[co]' -delete && \
     find /app/.venv -type d -name __pycache__ -prune -exec rm -rf '{}' +
 
