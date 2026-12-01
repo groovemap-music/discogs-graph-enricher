@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from threading import RLock
 from typing import TYPE_CHECKING, Any
 
+from common.runtime_metrics import SECONDS_DURATION_BUCKETS
 from common.telemetry import get_meter, provider_generation
 from common.tracing import extract_context, get_tracer
 
@@ -48,6 +49,14 @@ PIPELINE_BATCH_SIZE = "groovemap.pipeline.batch.size"
 PIPELINE_BATCH_FLUSH_DURATION = "groovemap.pipeline.batch.flush.duration"
 PIPELINE_CONSUMERS_ACTIVE = "groovemap.pipeline.consumers.active"
 MESSAGING_CONSUMED_MESSAGES = "messaging.client.consumed.messages"
+
+# Explicit boundaries for the histograms this service records in seconds. The OpenTelemetry SDK
+# default (0, 5, 10, 25, ...) is meant for milliseconds, so every observation here would land in
+# its first bucket. SECONDS_DURATION_BUCKETS runs from 0.1 ms to 60 s; the three values above it
+# cover the longer waits real observations reach: a Neo4j write may run up to
+# NEO4J_BATCH_MAX_WRITE_S (120 s) plus its cancel grace, and a per-message write runs under the
+# server's transaction timeout (600 s on lux).
+SECONDS_HISTOGRAM_BOUNDARIES: tuple[float, ...] = (*SECONDS_DURATION_BUCKETS, 120.0, 300.0, 600.0)
 
 # The attribute a flush span carries alongside its metric twin; the same closed set
 # `record_batch_flush` writes onto groovemap.pipeline.batch.*.
@@ -79,6 +88,7 @@ def _build_instruments() -> dict[str, Any]:
             PIPELINE_MESSAGE_DURATION,
             unit="s",
             description="Duration of handling one catalog message.",
+            explicit_bucket_boundaries_advisory=list(SECONDS_HISTOGRAM_BOUNDARIES),
         ),
         PIPELINE_BATCH_SIZE: meter.create_histogram(
             PIPELINE_BATCH_SIZE,
@@ -89,6 +99,7 @@ def _build_instruments() -> dict[str, Any]:
             PIPELINE_BATCH_FLUSH_DURATION,
             unit="s",
             description="Duration of a batch flush attempt.",
+            explicit_bucket_boundaries_advisory=list(SECONDS_HISTOGRAM_BOUNDARIES),
         ),
         PIPELINE_CONSUMERS_ACTIVE: meter.create_up_down_counter(
             PIPELINE_CONSUMERS_ACTIVE,

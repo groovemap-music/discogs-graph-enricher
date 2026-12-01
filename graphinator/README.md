@@ -568,7 +568,7 @@ session held longer than 60 s counts in the `+Inf` bucket. Data recorded with an
 `groovemap-runtime` pin used OpenTelemetry's default boundaries (first bounds 0, 5 and 10), so
 nearly every observation fell in the first 0-5 s bucket and its percentiles are not
 meaningful. Do not compute a percentile over a time range that spans the upgrade. These
-boundaries do not apply to the `groovemap.pipeline.*` histograms recorded by this service.
+boundaries do not apply to the `groovemap.pipeline.message.duration` and `groovemap.pipeline.batch.flush.duration` histograms. Those are recorded by this service with the same 0.1 ms to 60 s bounds, extended with 120 s, 300 s and 600 s so that a long Neo4j write lands in a finite bucket.
 
 ### Runtime metrics
 
