@@ -132,8 +132,11 @@ def test_validation_recipes_use_locked_narrow_capabilities() -> None:
     assert "contract-check:" in justfile
     assert "coverage: test" in justfile
     assert "secret-scan:" in justfile
-    assert "--version-files-only" in justfile
-    assert "--files-only" not in justfile
+    # `just bump` runs the vendored wrapper, which owns the narrow cz invocation.
+    assert "uv run python scripts/bump_keeping_release_notes.py" in justfile
+    wrapper = (ROOT / "scripts" / "bump_keeping_release_notes.py").read_text()
+    assert "--version-files-only" in wrapper
+    assert "--files-only" not in wrapper
 
 
 def test_documentation_uses_current_owners_and_runtime_identifiers() -> None:
