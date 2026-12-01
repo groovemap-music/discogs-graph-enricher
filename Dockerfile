@@ -7,14 +7,15 @@ FROM ${PYTHON_IMAGE} AS builder
 RUN pip install --no-cache-dir uv==0.13.7
 WORKDIR /app
 
-COPY .build/runtime/*.whl /wheels/
+# `just prepare-runtime-wheel` stages these from uv.lock. Nothing is resolved here: third-party
+# distributions come only from the hash-pinned export (wheels only, so no unpinned build backend
+# is fetched), and the first-party wheels are installed without dependency resolution.
 COPY .build/requirements.txt /wheels/
-COPY pyproject.toml README.md LICENSE ./
-COPY graphinator/ ./graphinator/
+COPY .build/runtime/*.whl .build/project/*.whl /wheels/
 
 RUN uv venv /app/.venv && \
-    uv pip install --python /app/.venv/bin/python --require-hashes --requirements /wheels/requirements.txt && \
-    uv pip install --python /app/.venv/bin/python --no-deps /wheels/*.whl . && \
+    uv pip install --no-config --python /app/.venv/bin/python --require-hashes --only-binary :all: --requirements /wheels/requirements.txt && \
+    uv pip install --no-config --python /app/.venv/bin/python --no-deps /wheels/*.whl && \
     uv pip check --python /app/.venv/bin/python && \
     find /app/.venv -type f -name '*.py[co]' -delete && \
     find /app/.venv -type d -name __pycache__ -prune -exec rm -rf '{}' +

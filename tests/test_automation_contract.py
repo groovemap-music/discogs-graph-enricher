@@ -118,7 +118,7 @@ def test_image_inputs_do_not_depend_on_the_release_command() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text()
     sources = [source for line in dockerfile.splitlines() if line.startswith("COPY ") and "--from=" not in line for source in line.split()[1:-1]]
 
-    assert sorted(sources) == [".build/requirements.txt", ".build/runtime/*.whl", "LICENSE", "README.md", "graphinator/", "pyproject.toml"]
+    assert sorted(sources) == [".build/project/*.whl", ".build/requirements.txt", ".build/runtime/*.whl"]
 
 
 def test_required_regression_suites_remain_in_the_full_gate() -> None:
