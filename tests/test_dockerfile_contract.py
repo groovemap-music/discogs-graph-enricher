@@ -60,9 +60,9 @@ def test_dependencies_are_installed_from_the_hashed_lock_export() -> None:
     installs = [command.removeprefix("RUN ") for command in installs if "uv pip install" in command]
 
     assert installs == [
-        "uv pip install --python /app/.venv/bin/python --require-hashes --requirements /wheels/requirements.txt",
-        # Only the two source-built distributions, and neither may pull anything in.
-        "uv pip install --python /app/.venv/bin/python --no-deps /wheels/*.whl .",
+        "uv pip install --no-config --python /app/.venv/bin/python --require-hashes --only-binary :all: --requirements /wheels/requirements.txt",
+        # Only the two source-built wheels, and neither may pull anything in.
+        "uv pip install --no-config --python /app/.venv/bin/python --no-deps /wheels/*.whl",
     ]
     assert "uv pip check --python /app/.venv/bin/python" in DOCKERFILE
 
@@ -75,3 +75,22 @@ def test_lock_export_is_frozen_and_keeps_hashes() -> None:
         assert flag in export
     assert export[export.index("--output-file") + 1] == ".build/requirements.txt"
     assert "--no-hashes" not in export
+
+
+def test_project_is_installed_from_a_prebuilt_wheel_not_source() -> None:
+    # Installing "." would build this project from source inside the image and fetch its
+    # build backend (hatchling) unhashed. The project wheel is staged on the host instead.
+    sources = [source for line in DOCKERFILE.splitlines() if line.startswith("COPY ") and "--from=" not in line for source in line.split()[1:-1]]
+
+    assert ".build/project/*.whl" in sources
+    for source in sources:
+        assert source not in {"pyproject.toml", "README.md", "LICENSE", "graphinator/"}
+    assert not [line for line in _instructions() if line.startswith("RUN ") and line.rstrip().endswith(" .")]
+
+
+def test_prepare_script_stages_the_project_wheel() -> None:
+    script = (ROOT / "scripts" / "prepare-runtime-wheel.sh").read_text()
+
+    assert "mkdir -p .build/runtime .build/project" in script
+    assert "find .build/runtime .build/project -type f -name '*.whl' -delete" in script
+    assert "uv build --wheel --out-dir .build/project ." in script
