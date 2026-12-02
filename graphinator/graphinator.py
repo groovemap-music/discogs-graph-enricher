@@ -194,8 +194,9 @@ active_connection: Any = None  # Current active connection
 active_channel: Any = None  # Current active channel
 connection_check_task: asyncio.Task[None] | None = None  # Background task for periodic queue checks
 
-# Global shutdown flag
+# Global shutdown flag, and the signal that set it (None until a signal arrives)
 shutdown_requested = False
+shutdown_signum: int | None = None
 
 
 def get_health_data() -> dict[str, Any]:
@@ -260,10 +261,21 @@ class StartupError(Exception):
 
 
 def signal_handler(signum: int, _frame: Any) -> None:
-    """Handle shutdown signals gracefully."""
-    global shutdown_requested
-    logger.info("🛑 Received signal, initiating graceful shutdown...", signum=signum)
+    """Record a shutdown request. Do no I/O here.
+
+    CPython runs this between bytecodes of the main thread. If it wrote to stdout while the
+    main thread was inside an interrupted stdout write, the buffered writer would be re-entered
+    and raise "reentrant call inside <stdout>". The main loop polls ``shutdown_requested`` and
+    logs the receipt from normal code via ``announce_shutdown``.
+    """
+    global shutdown_requested, shutdown_signum
+    shutdown_signum = signum
     shutdown_requested = True
+
+
+def announce_shutdown() -> None:
+    """Log that a shutdown signal was received. Call from normal code, never a signal handler."""
+    logger.info("🛑 Received signal, initiating graceful shutdown...", signum=shutdown_signum)
 
 
 async def _cancel_consumer(data_type: str, consumer_tag: str, queue: Any) -> bool:
@@ -2676,6 +2688,8 @@ async def main() -> None:
                     break
                 except TimeoutError:
                     continue
+            if shutdown_requested:
+                announce_shutdown()
 
         except KeyboardInterrupt:
             logger.info("🛑 Received interrupt signal, shutting down gracefully")
