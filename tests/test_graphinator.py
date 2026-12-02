@@ -756,22 +756,37 @@ class TestSignalHandler:
             signal_handler(signal.SIGTERM, None)
 
             assert graphinator.graphinator.shutdown_requested is True
-            mock_logger.info.assert_called_once()
+            # The handler does no I/O; the receipt is logged from normal code.
+            mock_logger.info.assert_not_called()
 
-    def test_signal_handler_logs_signal_number(self) -> None:
-        """Test that signal handler logs the signal number."""
+    def test_signal_handler_records_signal_number(self) -> None:
+        """The handler records which signal requested shutdown, without logging it."""
         import graphinator.graphinator
 
         graphinator.graphinator.shutdown_requested = False
+        graphinator.graphinator.shutdown_signum = None
 
         with patch("graphinator.graphinator.logger") as mock_logger:
             from graphinator.graphinator import signal_handler
 
             signal_handler(signal.SIGINT, None)
 
+            assert graphinator.graphinator.shutdown_signum == signal.SIGINT
+            mock_logger.info.assert_not_called()
+
+    def test_announce_shutdown_logs_signal_number(self) -> None:
+        """The receipt is logged from normal code and carries the recorded signal number."""
+        import graphinator.graphinator
+
+        graphinator.graphinator.shutdown_signum = signal.SIGTERM
+
+        with patch("graphinator.graphinator.logger") as mock_logger:
+            from graphinator.graphinator import announce_shutdown
+
+            announce_shutdown()
+
             mock_logger.info.assert_called_once()
-            call_args = mock_logger.info.call_args
-            assert "signum" in call_args[1]
+            assert mock_logger.info.call_args[1]["signum"] == signal.SIGTERM
 
 
 class TestCheckAllConsumersIdle:
