@@ -3,6 +3,18 @@
 All notable changes to this repository will be recorded here by Commitizen from
 Conventional Commits.
 
+## v0.10.0 (2026-12-01)
+
+### Release notes
+
+This release publishes the discogs-graph-enricher image as a multi-platform image index covering linux/amd64 and linux/arm64, so one reference serves both architectures. Operators should pin the index digest, not a single-platform digest, in their deployment configuration. The release workflow now also attests that index.
+
+### Fix
+
+- **image**: keep buildx discoverable in the isolated docker config
+- **telemetry**: give pipeline duration histograms seconds-scale buckets
+- **deps**: move groovemap-runtime to 8a2060f for seconds-scale db.client.operation.duration buckets
+
 ## v0.9.0 (2026-11-10)
 
 ### Release notes
