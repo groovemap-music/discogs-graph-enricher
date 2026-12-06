@@ -5,8 +5,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).parent.parent
-AUTOMATION_CI_REVISION = "9c0473aa7042f4cd78939d4a4e8254af879c501d"
-AUTOMATION_RELEASE_REVISION = "d55ef787d397054b781473162aa6d475a9f376d9"
+AUTOMATION_CI_REVISION = "233a6a1d2c29f8c8fe6a7c36b19dc385936a044c"
+AUTOMATION_RELEASE_REVISION = "233a6a1d2c29f8c8fe6a7c36b19dc385936a044c"
 PYTHON_LIBRARIES_REVISION = "8a2060f869c47ae9a8489b1305566c48eb368eb8"
 
 
@@ -28,6 +28,17 @@ def test_reusable_workflows_are_immutably_pinned() -> None:
         assert refs == [revision]
         assert "groovemap-music/.github/" not in workflow
         assert "secrets: inherit" not in workflow
+
+
+def test_publication_hygiene_is_fetched_by_setup_and_run_offline_by_check() -> None:
+    justfile = (ROOT / "Justfile").read_text()
+
+    assert "hygiene *args:" in justfile
+    assert "\nsetup:\n    just hygiene --fetch\n" in justfile
+    assert 'source-check: format-check lint contract-check (hygiene "--base" "origin/main")' in justfile
+    assert "\ncheck: source-check " in justfile
+    assert not (ROOT / "scripts" / "publication-hygiene.py").exists()
+    assert not (ROOT / "scripts" / "publication-hygiene.sha").exists()
 
 
 def test_dependabot_pull_requests_run_the_ordinary_required_ci_graph() -> None:
