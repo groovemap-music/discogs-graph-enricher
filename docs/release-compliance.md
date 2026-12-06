@@ -6,6 +6,12 @@ the locked Ruff formatting and lint capabilities plus promoted-contract validati
 and installation, MIT metadata, the narrowly named secret scan, and a version-bump
 preview. `just audit` performs the network-backed Python vulnerability audit.
 
+Publication hygiene is the `hygiene` extension recipe, copied unchanged from automation's
+interface guide. `just setup` fetches the publication-hygiene script that CI runs, at the commit
+`ci.yml` pins `reusable-ci.yml` to. `just check` runs it offline over the worktree and every
+commit not on `origin/main`. After a pin change, run `just setup` again; until then the recipe
+exits `2`.
+
 `just image` builds `discogs-graph-enricher:local`. `just prepare-runtime-wheel` stages the project
 wheel in `.build/project` and a hashed export of `uv.lock` in `.build/requirements.txt`; the image installs
 only those prebuilt wheels, so no build backend is fetched inside the image. It then verifies the installed service
