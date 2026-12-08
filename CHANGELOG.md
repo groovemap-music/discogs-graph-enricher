@@ -3,6 +3,16 @@
 All notable changes to this repository will be recorded here by Commitizen from
 Conventional Commits.
 
+## v0.10.1 (2026-12-07)
+
+### Release notes
+
+Shutdown is more reliable. On SIGTERM or SIGINT the signal handler now only records the request, so a signal that arrives during a stdout write no longer fails with "reentrant call inside <stdout>". The process still drains and exits gracefully, and the "Received signal" log line is written from the main loop instead. No configuration or deployment change is needed. This release publishes no new runtime dependency versions. This release publishes the discogs-graph-enricher image as a multi-platform image index covering linux/amd64 and linux/arm64, so one reference serves both architectures. Operators should pin the index digest, not a single-platform digest, in their deployment configuration.
+
+### Fix
+
+- **shutdown**: keep the signal handler free of I/O
+
 ## v0.10.0 (2026-12-01)
 
 ### Release notes
