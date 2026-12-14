@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aio_pika.abc import AbstractIncomingMessage
-from orjson import dumps
+from meteorjson import dumps
 
 from graphinator import telemetry as gm_telemetry
 from graphinator.graphinator import (

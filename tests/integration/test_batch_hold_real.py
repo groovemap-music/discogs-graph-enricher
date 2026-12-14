@@ -25,8 +25,8 @@ import aio_pika
 import pytest
 import pytest_asyncio
 from common.neo4j_resilient import AsyncResilientNeo4jDriver
+from meteorjson import dumps, loads
 from neo4j.exceptions import ServiceUnavailable
-from orjson import dumps, loads
 
 import graphinator.graphinator as graphinator
 from graphinator.batch_processor import BatchConfig, Neo4jBatchProcessor

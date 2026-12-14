@@ -22,8 +22,8 @@ import pytest
 import pytest_asyncio
 from common import AsyncResilientRabbitMQ
 from common.neo4j_resilient import AsyncResilientNeo4jDriver
+from meteorjson import dumps, loads
 from neo4j import AsyncDriver, AsyncGraphDatabase
-from orjson import dumps, loads
 
 import graphinator.graphinator as graphinator
 
