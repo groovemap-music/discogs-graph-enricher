@@ -22,30 +22,47 @@ from graphinator.media_projection import (
     resolve_media_block,
 )
 from graphinator.person_credits import PRUNE_CREDITED_ON_CYPHER, credited_on_prune_record, person_credit_rows
+from graphinator.record_version import DUMP_VERSION_FIELD, Decision, decide, record_dump_version, stamp_cypher
 from graphinator.reference_name import reference_name
+
+
+async def _should_write(tx: Any, label: str, record: dict[str, Any]) -> bool:
+    """Whether this copy may write the node, stamping an unchanged, unversioned one.
+
+    A copy older than the dump version the node was written from is skipped, so a
+    dead-letter replay or a delivery held across dumps cannot overwrite newer data.
+    """
+    existing_result = await tx.run(
+        f"MATCH (n:{label} {{id: $id}}) RETURN n.sha256 AS hash, n.{DUMP_VERSION_FIELD} AS version",
+        id=record["id"],
+    )
+    existing = await existing_result.single()
+    stored_hash = existing["hash"] if existing else None
+    stored_version = existing.get("version") if existing else None
+    version = record_dump_version(record)
+    decision = decide(stored_hash, stored_version, record.get("sha256"), version)
+    if decision is Decision.STAMP:
+        await tx.run(stamp_cypher(label), rows=[{"id": record["id"], DUMP_VERSION_FIELD: version}])
+    return decision is Decision.WRITE
 
 
 async def process_artist(tx: Any, record: dict[str, Any]) -> bool:
     """Project an artist within one transaction, returning whether it changed."""
-    existing_result = await tx.run(
-        "MATCH (a:Artist {id: $id}) RETURN a.sha256 AS hash",
-        id=record["id"],
-    )
-    existing_record = await existing_result.single()
-    if existing_record and existing_record["hash"] == record["sha256"]:
+    if not await _should_write(tx, "Artist", record):
         return False
 
     resources = f"https://api.discogs.com/artists/{record['id']}"
     releases = f"{resources}/releases"
     await tx.run(
         "MERGE (a:Artist {id: $id}) "
-        "ON CREATE SET a.name = $name, a.resource_url = $resource_url, a.releases_url = $releases_url, a.sha256 = $sha256 "
-        "ON MATCH SET a.name = $name, a.resource_url = $resource_url, a.releases_url = $releases_url, a.sha256 = $sha256",
+        "ON CREATE SET a.name = $name, a.resource_url = $resource_url, a.releases_url = $releases_url, a.sha256 = $sha256, a.dump_version = $dump_version "
+        "ON MATCH SET a.name = $name, a.resource_url = $resource_url, a.releases_url = $releases_url, a.sha256 = $sha256, a.dump_version = $dump_version",
         id=record["id"],
         name=record.get("name", "Unknown Artist"),
         resource_url=resources,
         releases_url=releases,
         sha256=record["sha256"],
+        dump_version=record_dump_version(record),
     )
 
     members: list[dict[str, Any]] | None = record.get("members")
@@ -83,16 +100,15 @@ async def process_artist(tx: Any, record: dict[str, Any]) -> bool:
 
 async def process_label(tx: Any, record: dict[str, Any]) -> bool:
     """Project a label within one transaction, returning whether it changed."""
-    existing_result = await tx.run("MATCH (l:Label {id: $id}) RETURN l.sha256 AS hash", id=record["id"])
-    existing_record = await existing_result.single()
-    if existing_record and existing_record["hash"] == record["sha256"]:
+    if not await _should_write(tx, "Label", record):
         return False
 
     await tx.run(
-        "MERGE (l:Label {id: $id}) ON CREATE SET l.name = $name, l.sha256 = $sha256 ON MATCH SET l.name = $name, l.sha256 = $sha256",
+        "MERGE (l:Label {id: $id}) ON CREATE SET l.name = $name, l.sha256 = $sha256, l.dump_version = $dump_version ON MATCH SET l.name = $name, l.sha256 = $sha256, l.dump_version = $dump_version",
         id=record["id"],
         name=record.get("name", "Unknown Label"),
         sha256=record["sha256"],
+        dump_version=record_dump_version(record),
     )
 
     parent: dict[str, Any] | None = record.get("parentLabel")
@@ -136,22 +152,18 @@ async def _prune_stale_edges(
 
 async def process_master(tx: Any, record: dict[str, Any]) -> bool:
     """Project a master within one transaction, returning whether it changed."""
-    existing_result = await tx.run(
-        "MATCH (m:Master {id: $id}) RETURN m.sha256 AS hash",
-        id=record["id"],
-    )
-    existing_record = await existing_result.single()
-    if existing_record and existing_record["hash"] == record["sha256"]:
+    if not await _should_write(tx, "Master", record):
         return False
 
     await tx.run(
         "MERGE (m:Master {id: $id}) "
-        "ON CREATE SET m.title = $title, m.year = $year, m.sha256 = $sha256 "
-        "ON MATCH SET m.title = $title, m.year = $year, m.sha256 = $sha256",
+        "ON CREATE SET m.title = $title, m.year = $year, m.sha256 = $sha256, m.dump_version = $dump_version "
+        "ON MATCH SET m.title = $title, m.year = $year, m.sha256 = $sha256, m.dump_version = $dump_version",
         id=record["id"],
         title=record.get("title", "Unknown Master"),
         year=record.get("year"),
         sha256=record["sha256"],
+        dump_version=record_dump_version(record),
     )
 
     await _prune_stale_edges(
@@ -220,20 +232,15 @@ async def process_master(tx: Any, record: dict[str, Any]) -> bool:
 
 async def process_release(tx: Any, record: dict[str, Any]) -> bool:
     """Project a release within one transaction, returning whether it changed."""
-    existing_result = await tx.run(
-        "MATCH (r:Release {id: $id}) RETURN r.sha256 AS hash",
-        id=record["id"],
-    )
-    existing_record = await existing_result.single()
-    if existing_record and existing_record["hash"] == record["sha256"]:
+    if not await _should_write(tx, "Release", record):
         return False
 
     formats = [item["name"] for item in record.get("formats", []) if isinstance(item, dict) and "name" in item]
     media_block = resolve_media_block(record)
     await tx.run(
         "MERGE (r:Release {id: $id}) "
-        "ON CREATE SET r.title = $title, r.year = $year, r.country = $country, r.formats = $formats, r.media_families = $media_families, r.sha256 = $sha256 "
-        "ON MATCH SET r.title = $title, r.year = $year, r.country = $country, r.formats = $formats, r.media_families = $media_families, r.sha256 = $sha256",
+        "ON CREATE SET r.title = $title, r.year = $year, r.country = $country, r.formats = $formats, r.media_families = $media_families, r.sha256 = $sha256, r.dump_version = $dump_version "
+        "ON MATCH SET r.title = $title, r.year = $year, r.country = $country, r.formats = $formats, r.media_families = $media_families, r.sha256 = $sha256, r.dump_version = $dump_version",
         id=record["id"],
         title=record.get("title", "Unknown Release"),
         year=record.get("year"),
@@ -241,6 +248,7 @@ async def process_release(tx: Any, record: dict[str, Any]) -> bool:
         formats=formats,
         media_families=media_families(media_block),
         sha256=record["sha256"],
+        dump_version=record_dump_version(record),
     )
 
     master_id = usable_master_id(record.get("master_id"))

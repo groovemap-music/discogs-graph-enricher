@@ -33,6 +33,15 @@ from graphinator.media_projection import (
     resolve_media_block,
 )
 from graphinator.person_credits import PRUNE_CREDITED_ON_CYPHER, credited_on_prune_record, person_credit_rows
+from graphinator.record_version import (
+    DUMP_VERSION_FIELD,
+    Decision,
+    decide,
+    has_invalid_dump_version,
+    latest_per_id,
+    record_dump_version,
+    stamp_cypher,
+)
 from graphinator.reference_name import reference_name
 
 
@@ -123,6 +132,64 @@ class Neo4jBatchProjector:
             for index in range(len(messages))
         ]
 
+    def _rejects(self, data: dict[str, Any], *, has_id: bool) -> bool:
+        """Whether a record is invalid input to dead-letter: no id, or a malformed dump_version."""
+        if not has_id:
+            self.logger.warning(
+                "⚠️ Message missing required 'id' field, will nack",
+                data_keys=list(data.keys()),
+            )
+            return True
+        if has_invalid_dump_version(data):
+            self.logger.warning(
+                "⚠️ Message carries a malformed dump_version, will nack",
+                record_id=str(data.get("id")),
+            )
+            return True
+        return False
+
+    async def _select_writes(self, session: Any, label: str, records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Pick the copies that may write the graph, and the unchanged nodes to stamp.
+
+        Keeps one copy per id (the newest version, then the last delivered), then
+        compares each against the hash and dump version the graph holds. A copy
+        older than the stored version is skipped and acknowledged: a newer one
+        already wrote the node. Returns ``(to_write, to_stamp)``; each record to
+        write carries its normalized ``dump_version``.
+        """
+        kept, superseded = latest_per_id(records, lambda record: record)
+        if superseded:
+            self.logger.debug("🔄 Dropped superseded copies within a batch", label=label, superseded=len(superseded))
+        stored: dict[str, tuple[str | None, str | None]] = {}
+        result = await session.run(
+            f"UNWIND $ids AS id OPTIONAL MATCH (n:{label} {{id: id}}) RETURN id, n.sha256 AS hash, n.{DUMP_VERSION_FIELD} AS version",
+            ids=[record["id"] for record in kept],
+        )
+        async for row in result:
+            stored[str(row["id"])] = (row["hash"], row.get("version"))
+        to_write: list[dict[str, Any]] = []
+        to_stamp: list[dict[str, Any]] = []
+        stale = 0
+        for record in kept:
+            stored_hash, stored_version = stored.get(str(record["id"]), (None, None))
+            version = record_dump_version(record)
+            decision = decide(stored_hash, stored_version, record.get("sha256"), version)
+            if decision is Decision.WRITE:
+                to_write.append({**record, DUMP_VERSION_FIELD: version})
+            elif decision is Decision.STAMP:
+                to_stamp.append({"id": record["id"], DUMP_VERSION_FIELD: version})
+            elif stored_version is not None and (version is None or version < stored_version):
+                stale += 1
+        if stale:
+            self.logger.info("⏭️ Skipped copies older than the graph's version", label=label, skipped=stale)
+        return to_write, to_stamp
+
+    @staticmethod
+    async def _stamp_versions(tx: Any, label: str, rows: list[dict[str, Any]]) -> None:
+        """Record the dump version unchanged, unversioned nodes are current for."""
+        if rows:
+            await tx.run(stamp_cypher(label), rows=rows)
+
     async def _process_artists_batch(self, messages: list[PendingMessage]) -> set[int]:
         """Process a batch of artist records.
 
@@ -132,12 +199,7 @@ class Neo4jBatchProjector:
         nack_indices: set[int] = set()
         all_artists = []
         for i, msg in enumerate(messages):
-            artist_id = msg.data.get("id")
-            if not artist_id:
-                self.logger.warning(
-                    "⚠️ Message missing required 'id' field, will nack",
-                    data_keys=list(msg.data.keys()),
-                )
+            if self._rejects(msg.data, has_id=bool(msg.data.get("id"))):
                 nack_indices.add(i)
                 continue
             all_artists.append(msg.data)
@@ -147,25 +209,16 @@ class Neo4jBatchProjector:
 
         # Single session for both hash check and write to avoid TOCTOU race
         async with self.driver.session(database="neo4j") as session:
-            # Check which artists need updates (by hash)
-            ids = [a.get("id") for a in all_artists]
-            existing_hashes: dict[str, str] = {}
-            if ids:
-                result = await session.run(
-                    "UNWIND $ids AS id OPTIONAL MATCH (a:Artist {id: id}) RETURN id, a.sha256 AS hash",
-                    ids=ids,
-                )
-                async for record in result:
-                    if record["hash"]:
-                        existing_hashes[str(record["id"])] = record["hash"]
+            artists_to_process, to_stamp = await self._select_writes(session, "Artist", all_artists)
 
-            artists_to_process = [a for a in all_artists if existing_hashes.get(str(a["id"])) != a.get("sha256")]
-
-            if not artists_to_process:
+            if not artists_to_process and not to_stamp:
                 self.logger.debug("🔄 All artists in batch already up to date")
                 return nack_indices
 
             async def batch_write(tx: Any) -> None:
+                await self._stamp_versions(tx, "Artist", to_stamp)
+                if not artists_to_process:
+                    return
                 # Create/update all artist nodes
                 await tx.run(
                     """
@@ -173,6 +226,7 @@ class Neo4jBatchProjector:
                     MERGE (a:Artist {id: artist.id})
                     SET a.name = artist.name,
                         a.sha256 = artist.sha256,
+                        a.dump_version = artist.dump_version,
                         a.resource_url = 'https://api.discogs.com/artists/' + artist.id,
                         a.releases_url = 'https://api.discogs.com/artists/' + artist.id + '/releases'
                     """,
@@ -260,12 +314,7 @@ class Neo4jBatchProjector:
         nack_indices: set[int] = set()
         all_labels = []
         for i, msg in enumerate(messages):
-            label_id = msg.data.get("id")
-            if not label_id:
-                self.logger.warning(
-                    "⚠️ Message missing required 'id' field, will nack",
-                    data_keys=list(msg.data.keys()),
-                )
+            if self._rejects(msg.data, has_id=bool(msg.data.get("id"))):
                 nack_indices.add(i)
                 continue
             all_labels.append(msg.data)
@@ -275,31 +324,24 @@ class Neo4jBatchProjector:
 
         # Single session for both hash check and write to avoid TOCTOU race
         async with self.driver.session(database="neo4j") as session:
-            ids = [label.get("id") for label in all_labels]
-            existing_hashes: dict[str, str] = {}
-            if ids:
-                result = await session.run(
-                    "UNWIND $ids AS id OPTIONAL MATCH (l:Label {id: id}) RETURN id, l.sha256 AS hash",
-                    ids=ids,
-                )
-                async for record in result:
-                    if record["hash"]:
-                        existing_hashes[str(record["id"])] = record["hash"]
+            labels_to_process, to_stamp = await self._select_writes(session, "Label", all_labels)
 
-            labels_to_process = [label for label in all_labels if existing_hashes.get(str(label["id"])) != label.get("sha256")]
-
-            if not labels_to_process:
+            if not labels_to_process and not to_stamp:
                 self.logger.debug("🔄 All labels in batch already up to date")
                 return nack_indices
 
             async def batch_write(tx: Any) -> None:
+                await self._stamp_versions(tx, "Label", to_stamp)
+                if not labels_to_process:
+                    return
                 # Create/update all label nodes
                 await tx.run(
                     """
                     UNWIND $labels AS label
                     MERGE (l:Label {id: label.id})
                     SET l.name = label.name,
-                        l.sha256 = label.sha256
+                        l.sha256 = label.sha256,
+                        l.dump_version = label.dump_version
                     """,
                     labels=labels_to_process,
                 )
@@ -403,11 +445,7 @@ class Neo4jBatchProjector:
         nack_indices: set[int] = set()
         all_masters = []
         for i, msg in enumerate(messages):
-            if usable_master_id(msg.data.get("id")) is None:
-                self.logger.warning(
-                    "⚠️ Message missing required 'id' field, will nack",
-                    data_keys=list(msg.data.keys()),
-                )
+            if self._rejects(msg.data, has_id=usable_master_id(msg.data.get("id")) is not None):
                 nack_indices.add(i)
                 continue
             all_masters.append(msg.data)
@@ -417,24 +455,16 @@ class Neo4jBatchProjector:
 
         # Single session for both hash check and write to avoid TOCTOU race
         async with self.driver.session(database="neo4j") as session:
-            ids = [m.get("id") for m in all_masters]
-            existing_hashes: dict[str, str] = {}
-            if ids:
-                result = await session.run(
-                    "UNWIND $ids AS id OPTIONAL MATCH (m:Master {id: id}) RETURN id, m.sha256 AS hash",
-                    ids=ids,
-                )
-                async for record in result:
-                    if record["hash"]:
-                        existing_hashes[str(record["id"])] = record["hash"]
+            masters_to_process, to_stamp = await self._select_writes(session, "Master", all_masters)
 
-            masters_to_process = [m for m in all_masters if existing_hashes.get(str(m["id"])) != m.get("sha256")]
-
-            if not masters_to_process:
+            if not masters_to_process and not to_stamp:
                 self.logger.debug("🔄 All masters in batch already up to date")
                 return nack_indices
 
             async def batch_write(tx: Any) -> None:
+                await self._stamp_versions(tx, "Master", to_stamp)
+                if not masters_to_process:
+                    return
                 # Create/update all master nodes
                 await tx.run(
                     """
@@ -442,7 +472,8 @@ class Neo4jBatchProjector:
                     MERGE (m:Master {id: master.id})
                     SET m.title = master.title,
                         m.year = master.year,
-                        m.sha256 = master.sha256
+                        m.sha256 = master.sha256,
+                        m.dump_version = master.dump_version
                     """,
                     masters=masters_to_process,
                 )
@@ -597,77 +628,63 @@ class Neo4jBatchProjector:
         nack_indices: set[int] = set()
         all_releases = []
         for i, msg in enumerate(messages):
-            release_id = msg.data.get("id")
-            if not release_id:
-                self.logger.warning(
-                    "⚠️ Message missing required 'id' field, will nack",
-                    data_keys=list(msg.data.keys()),
-                )
+            if self._rejects(msg.data, has_id=bool(msg.data.get("id"))):
                 nack_indices.add(i)
                 continue
-            all_releases.append(msg)
+            all_releases.append(msg.data)
 
         if not all_releases:
             return nack_indices
 
         # Single session for both hash check and write to avoid TOCTOU race
         async with self.driver.session(database="neo4j") as session:
-            ids = [m.data.get("id") for m in all_releases]
-            existing_hashes: dict[str, str] = {}
-            if ids:
-                result = await session.run(
-                    "UNWIND $ids AS id OPTIONAL MATCH (r:Release {id: id}) RETURN id, r.sha256 AS hash",
-                    ids=ids,
-                )
-                async for record in result:
-                    if record["hash"]:
-                        existing_hashes[str(record["id"])] = record["hash"]
+            selected, to_stamp = await self._select_writes(session, "Release", all_releases)
 
             releases_to_process = []
-            for msg in all_releases:
-                rid = str(msg.data["id"])
-                release_hash = msg.data.get("sha256")
-                if existing_hashes.get(rid) != release_hash:
-                    # Build a copy to avoid mutating the PendingMessage in case
-                    # of re-enqueue on Neo4j failure
-                    release_data = dict(msg.data)
-                    release_data["format_names"] = [f["name"] for f in msg.data.get("formats", []) if isinstance(f, dict) and "name" in f]
-                    # Canonical media projection (ADR 0007). `format_names` above stays
-                    # the deprecated raw-name alias for one minor version; the rows here
-                    # drive the Medium/MediaFamily nodes and ISSUED_ON edges, and are
-                    # computed once per release so the write below is a flat UNWIND.
-                    media_block = resolve_media_block(msg.data)
-                    release_data["media_families"] = media_families(media_block)
-                    release_data["media_rows"] = issued_on_rows(release_data["id"], media_block)
-                    # Canonical companies projection (ADR 0011), computed once per release
-                    # so the writes below are flat UNWINDs. `company_rows` is None — not an
-                    # empty list — for a record carrying no canonical block, which is the
-                    # difference between "this release has no company credits" and "this
-                    # record is silent about them"; only the former is pruned.
-                    companies_block = resolve_companies_block(msg.data)
-                    release_data["company_rows"] = None if companies_block is None else credited_to_rows(release_data["id"], companies_block)
-                    # `country` is the release's country as received (ADR 0011), normalized
-                    # so a blank value removes the property rather than storing "".
-                    release_data["country"] = release_country(msg.data)
-                    # Per-release metadata bag — populated only with non-null
-                    # keys. The cypher uses `SET r += release.metadata`, which
-                    # merges only the keys present, so absent fields don't wipe
-                    # an existing value (in Neo4j, SET k = null deletes the
-                    # property). Future per-release fields just add a key here.
-                    raw_labels = msg.data.get("labels") or []
-                    first_label = raw_labels[0] if isinstance(raw_labels, list) and raw_labels else {}
-                    catno = first_label.get("catno") if isinstance(first_label, dict) else None
-                    release_metadata: dict[str, Any] = {}
-                    if catno:
-                        release_metadata["catalog_number"] = catno
-                    release_data["metadata"] = release_metadata
-                    releases_to_process.append(release_data)
+            for data in selected:
+                # _select_writes returned a copy, so the PendingMessage is not
+                # mutated in case of re-enqueue on Neo4j failure.
+                release_data = data
+                release_data["format_names"] = [f["name"] for f in data.get("formats", []) if isinstance(f, dict) and "name" in f]
+                # Canonical media projection (ADR 0007). `format_names` above stays
+                # the deprecated raw-name alias for one minor version; the rows here
+                # drive the Medium/MediaFamily nodes and ISSUED_ON edges, and are
+                # computed once per release so the write below is a flat UNWIND.
+                media_block = resolve_media_block(data)
+                release_data["media_families"] = media_families(media_block)
+                release_data["media_rows"] = issued_on_rows(release_data["id"], media_block)
+                # Canonical companies projection (ADR 0011), computed once per release
+                # so the writes below are flat UNWINDs. `company_rows` is None — not an
+                # empty list — for a record carrying no canonical block, which is the
+                # difference between "this release has no company credits" and "this
+                # record is silent about them"; only the former is pruned.
+                companies_block = resolve_companies_block(data)
+                release_data["company_rows"] = None if companies_block is None else credited_to_rows(release_data["id"], companies_block)
+                # `country` is the release's country as received (ADR 0011), normalized
+                # so a blank value removes the property rather than storing "".
+                release_data["country"] = release_country(data)
+                # Per-release metadata bag — populated only with non-null
+                # keys. The cypher uses `SET r += release.metadata`, which
+                # merges only the keys present, so absent fields don't wipe
+                # an existing value (in Neo4j, SET k = null deletes the
+                # property). Future per-release fields just add a key here.
+                raw_labels = data.get("labels") or []
+                first_label = raw_labels[0] if isinstance(raw_labels, list) and raw_labels else {}
+                catno = first_label.get("catno") if isinstance(first_label, dict) else None
+                release_metadata: dict[str, Any] = {}
+                if catno:
+                    release_metadata["catalog_number"] = catno
+                release_data["metadata"] = release_metadata
+                releases_to_process.append(release_data)
 
-            if not releases_to_process:
+            if not releases_to_process and not to_stamp:
                 self.logger.debug("🔄 All releases in batch already up to date")
                 return nack_indices
 
             async def batch_write(tx: Any) -> None:
+                await self._stamp_versions(tx, "Release", to_stamp)
+                if not releases_to_process:
+                    return
                 # Create/update all release nodes. `r += release.metadata`
                 # merges the per-release metadata bag (catalog_number today,
                 # potentially more fields tomorrow). Only keys present in the
@@ -683,6 +700,7 @@ class Neo4jBatchProjector:
                         r.formats = release.format_names,
                         r.media_families = release.media_families,
                         r.sha256 = release.sha256,
+                        r.dump_version = release.dump_version,
                         r += release.metadata
                     """,
                     releases=releases_to_process,

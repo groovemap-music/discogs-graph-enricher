@@ -4997,6 +4997,21 @@ class TestTelemetry:
 
     @pytest.mark.asyncio
     @patch("graphinator.graphinator.shutdown_requested", False)
+    async def test_malformed_dump_version_is_dead_lettered_before_any_write(self, collector: Any) -> None:
+        mock_message = AsyncMock(spec=AbstractIncomingMessage)
+        mock_message.body = json.dumps({"id": "1", "name": "A", "sha256": "h", "dump_version": "2026-12-01"}).encode()
+        driver = MagicMock()
+
+        with patch("graphinator.graphinator.graph", driver):
+            await on_artist_message(mock_message)
+
+        mock_message.nack.assert_awaited_once_with(requeue=False)
+        driver.session.assert_not_called()
+        [consumed_attrs] = collector.attributes(gm_telemetry.MESSAGING_CONSUMED_MESSAGES)
+        assert consumed_attrs["error.type"] == "InvalidDumpVersionError"
+
+    @pytest.mark.asyncio
+    @patch("graphinator.graphinator.shutdown_requested", False)
     async def test_failed_outcome_and_error_type_recorded_on_neo4j_outage(self, sample_artist_data: dict[str, Any], collector: Any) -> None:
         from neo4j.exceptions import ServiceUnavailable
 
