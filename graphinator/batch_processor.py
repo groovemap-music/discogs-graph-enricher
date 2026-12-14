@@ -29,6 +29,7 @@ from neo4j.exceptions import ServiceUnavailable, SessionExpired, TransientError
 
 from graphinator import telemetry as gm_telemetry
 from graphinator.batch_projection import Neo4jBatchProjector
+from graphinator.record_version import has_invalid_dump_version
 
 
 if TYPE_CHECKING:
@@ -319,6 +320,10 @@ class Neo4jBatchProcessor:
             return False
         if not data.get("id"):
             logger.error("Message missing 'id' field", data_type=data_type)
+            await nack_callback()
+            return False
+        if has_invalid_dump_version(data):
+            logger.error("Message carries a malformed dump_version", data_type=data_type)
             await nack_callback()
             return False
         try:

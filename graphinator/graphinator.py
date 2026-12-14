@@ -58,6 +58,7 @@ from graphinator.queue_names import (
 from graphinator.queue_names import (
     queue_name as catalog_queue_name,
 )
+from graphinator.record_version import has_invalid_dump_version
 
 
 if TYPE_CHECKING:
@@ -2290,6 +2291,13 @@ def make_message_handler(
                 if not record.get("id"):
                     logger.error("❌ Message missing 'id' field", data_type=data_type)
                     consumed_error_type = "MissingIdError"
+                    gm_telemetry.record_message(entity, "failed", time.perf_counter() - started)
+                    await message.nack(requeue=False)
+                    return
+                if has_invalid_dump_version(record):
+                    # A version that cannot be ordered can neither be gated nor stamped.
+                    logger.error("❌ Message carries a malformed dump_version, dead-lettering", data_type=data_type)
+                    consumed_error_type = "InvalidDumpVersionError"
                     gm_telemetry.record_message(entity, "failed", time.perf_counter() - started)
                     await message.nack(requeue=False)
                     return

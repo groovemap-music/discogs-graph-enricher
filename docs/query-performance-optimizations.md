@@ -31,7 +31,10 @@ entity update.
 
 ## Correctness rules that also limit work
 
-1. A matching `sha256` skips an unchanged entity and its relationship projection.
+1. A matching `sha256` skips an unchanged entity and its relationship projection. A
+   copy whose `dump_version` is older than the node's (or that has none, when the node
+   has one) is skipped as well, and a batch keeps one copy per id, so an older copy
+   never overwrites a newer one. Both checks ride on the same read as the hash.
 2. One driver transaction owns each projected batch; acknowledgement happens only
    after that transaction succeeds.
 3. Failed-record indexes returned by the projector let the coordinator acknowledge

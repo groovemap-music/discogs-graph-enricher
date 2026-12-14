@@ -17,7 +17,7 @@ The `discogs-graph-enricher` service:
 - Creates nodes and relationships in Neo4j graph database
 - Models complex music industry relationships
 - Implements efficient batch processing
-- Provides deduplication using SHA256 hashes
+- Provides deduplication using SHA256 hashes, and never lets an older copy of a record overwrite a newer one
 
 ```mermaid
 flowchart TD
@@ -152,26 +152,26 @@ See the [performance guide](../docs/performance-guide.md) for detailed tuning gu
 
 1. **Artist** - Musical artists
 
-   - Properties: id, name, resource_url, releases_url, sha256, release_count\*, label_count\*, primary_genre\*
+   - Properties: id, name, resource_url, releases_url, sha256, dump_version, release_count\*, label_count\*, primary_genre\*
    - Relationships: MEMBER_OF (to band), ALIAS_OF (to primary)
    - \*Pre-computed by `compute_artist_stats()` (see [Pre-Computed Node Properties](#-pre-computed-node-properties))
 
 1. **Label** - Record labels
 
-   - Properties: id, name, sha256, release_count\*, artist_count\*, genre_count\*
+   - Properties: id, name, sha256, dump_version, release_count\*, artist_count\*, genre_count\*
    - Relationships: SUBLABEL_OF (to parent label), HAS_STYLE\* (to Style)
    - \*Pre-computed by `compute_genre_style_stats()` (see [Pre-Computed Node Properties](#-pre-computed-node-properties))
 
 1. **Release** - Album/single releases
 
-   - Properties: id, title, year, country, media_families, formats†, sha256
+   - Properties: id, title, year, country, media_families, formats†, sha256, dump_version
    - Relationships: BY (to Artist), ON (to Label), DERIVED_FROM (to Master), IS (to Genre/Style), ISSUED_ON (to Medium), CREDITED_TO (to Company)
    - `country` is the release's country as Discogs states it ([ADR 0011][adr-0011]), backed by a range index. See [Company credits and release country](../docs/company-credits.md)
    - †`formats` is the deprecated raw Discogs format names, retained for one minor version; `media_families` is the canonical replacement ([ADR 0007][adr-0007]). See [Database schema: the media graph model](../docs/database-schema.md) for the full deprecation note.
 
 1. **Master** - Master recordings
 
-   - Properties: id, title, year, sha256
+   - Properties: id, title, year, sha256, dump_version
    - Relationships: BY (to Artist), IS (to Genre/Style)
 
 1. **Genre** - Musical genres
@@ -319,11 +319,20 @@ DATA_TYPES = ["artists", "labels", "masters", "releases"]
 - Automatic rollback on errors
 - Connection pooling for efficiency
 
-### Deduplication
+### Deduplication and ordering
 
 - SHA256 hash stored on each node
 - Skip processing if hash already exists
 - Ensures idempotent operations
+- `dump_version` (the YYYYMMDD dump a record was extracted from, when the producer
+  stamps it) stored on each node. A copy older than the stored version is skipped and
+  acknowledged, so a dead-letter replay or a delivery held across dumps cannot
+  overwrite newer data or prune its edges. A record without `dump_version` keeps the
+  hash gate, but cannot overwrite a node a versioned record wrote. An unchanged node
+  written before versions existed is only stamped. A malformed `dump_version` is
+  dead-lettered.
+- Within one batch, only one copy per id is written: the newest version, then the last
+  delivered. Writing both would set the node from one copy and keep the edges of both.
 
 ### 🧹 Post-Extraction Cleanup
 

@@ -1927,3 +1927,128 @@ async def test_computed_with_no_genre_differs_from_not_reached(stamped_dump: Asy
 
     assert await state("A3") == {"genre": None, "computed": True}, "computed, no genre: no live read"
     assert await state("A1") == {"genre": "Jazz", "computed": True}
+
+
+def dumped_release(release_id: str, sha256: str, version: str | None, *, title: str, artist: str, genre: str) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": release_id,
+        "title": title,
+        "sha256": sha256,
+        "artists": [{"id": artist}],
+        "genres": [genre],
+        "formats": [],
+    }
+    if version is not None:
+        data["dump_version"] = version
+    return data
+
+
+async def release_state(driver: AsyncDriver, release_id: str) -> dict[str, Any]:
+    return await one(
+        driver,
+        """
+        MATCH (r:Release {id: $id})
+        OPTIONAL MATCH (r)-[e:BY|IS]->(t)
+        WITH r, collect(type(e) + ':' + coalesce(t.id, t.name)) AS edges
+        RETURN r.title AS title, r.sha256 AS sha256, r.dump_version AS dump_version, edges
+        """,
+        id=release_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_older_copy_after_a_newer_one_leaves_the_newer_release(neo4j_driver: AsyncDriver) -> None:
+    """E3: a dead-letter replay or held delivery from an older dump must not overwrite a newer one."""
+    processor = Neo4jBatchProcessor(neo4j_driver)
+    await import_releases(processor, pending("releases", dumped_release("7", "h-new", "20261201", title="New title", artist="2", genre="Jazz")))
+
+    old = pending("releases", dumped_release("7", "h-old", "20261101", title="Old title", artist="1", genre="Rock"))
+    await import_releases(processor, old)
+
+    old.ack_callback.assert_awaited_once()
+    old.nack_callback.assert_not_awaited()
+    state = await release_state(neo4j_driver, "7")
+    assert {key: state[key] for key in ("title", "sha256", "dump_version")} == {"title": "New title", "sha256": "h-new", "dump_version": "20261201"}
+    assert sorted(state["edges"]) == ["BY:2", "IS:Jazz"]
+
+
+@pytest.mark.asyncio
+async def test_two_versions_in_one_batch_project_only_the_newer(neo4j_driver: AsyncDriver) -> None:
+    """E4: the node and its edges both come from the newer copy, whichever was delivered last."""
+    processor = Neo4jBatchProcessor(neo4j_driver)
+    v1 = pending("releases", dumped_release("9", "h1", "20261101", title="v1", artist="1", genre="Rock"))
+    v2 = pending("releases", dumped_release("9", "h2", "20261201", title="v2", artist="2", genre="Jazz"))
+    await import_releases(processor, v2, v1)
+
+    assert all(message.ack_callback.await_count == 1 and message.nack_callback.await_count == 0 for message in (v1, v2))
+    state = await release_state(neo4j_driver, "9")
+    assert (state["title"], state["sha256"], state["dump_version"]) == ("v2", "h2", "20261201")
+    assert sorted(state["edges"]) == ["BY:2", "IS:Jazz"]
+
+    # A later copy of v2 is skipped by the hash gate and the graph stays right.
+    await import_releases(processor, pending("releases", dumped_release("9", "h2", "20261201", title="v2", artist="2", genre="Jazz")))
+    assert sorted((await release_state(neo4j_driver, "9"))["edges"]) == ["BY:2", "IS:Jazz"]
+
+
+@pytest.mark.asyncio
+async def test_two_unversioned_copies_in_one_batch_project_the_last(neo4j_driver: AsyncDriver) -> None:
+    processor = Neo4jBatchProcessor(neo4j_driver)
+    await import_releases(
+        processor,
+        pending("releases", dumped_release("9", "h1", None, title="v1", artist="1", genre="Rock")),
+        pending("releases", dumped_release("9", "h2", None, title="v2", artist="2", genre="Jazz")),
+    )
+
+    state = await release_state(neo4j_driver, "9")
+    assert (state["title"], state["dump_version"]) == ("v2", None)
+    assert sorted(state["edges"]) == ["BY:2", "IS:Jazz"]
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_node_is_stamped_then_protected_from_an_older_copy(neo4j_driver: AsyncDriver) -> None:
+    processor = Neo4jBatchProcessor(neo4j_driver)
+    # Written before the producer stamped versions.
+    await import_releases(processor, pending("releases", dumped_release("7", "h-new", None, title="New title", artist="2", genre="Jazz")))
+    assert (await release_state(neo4j_driver, "7"))["dump_version"] is None
+
+    # The same content from a versioned dump only stamps the node.
+    await import_releases(processor, pending("releases", dumped_release("7", "h-new", "20261201", title="New title", artist="2", genre="Jazz")))
+    assert (await release_state(neo4j_driver, "7"))["dump_version"] == "20261201"
+
+    # Older copies, versioned or not, no longer win.
+    await import_releases(
+        processor,
+        pending("releases", dumped_release("7", "h-old", "20261101", title="Old title", artist="1", genre="Rock")),
+    )
+    await import_releases(processor, pending("releases", dumped_release("7", "h-older", None, title="Older title", artist="1", genre="Rock")))
+    state = await release_state(neo4j_driver, "7")
+    assert (state["title"], state["sha256"], state["dump_version"]) == ("New title", "h-new", "20261201")
+    assert sorted(state["edges"]) == ["BY:2", "IS:Jazz"]
+
+
+@pytest.mark.asyncio
+async def test_single_record_path_keeps_the_newer_release(neo4j_driver: AsyncDriver) -> None:
+    await single_path(neo4j_driver, process_release, dumped_release("7", "h-new", "20261201", title="New title", artist="2", genre="Jazz"))
+    await single_path(neo4j_driver, process_release, dumped_release("7", "h-old", "20261101", title="Old title", artist="1", genre="Rock"))
+
+    state = await release_state(neo4j_driver, "7")
+    assert (state["title"], state["sha256"], state["dump_version"]) == ("New title", "h-new", "20261201")
+    assert sorted(state["edges"]) == ["BY:2", "IS:Jazz"]
+
+    await single_path(neo4j_driver, process_release, dumped_release("7", "h-next", "20270101", title="Next title", artist="3", genre="Pop"))
+    state = await release_state(neo4j_driver, "7")
+    assert (state["title"], state["dump_version"]) == ("Next title", "20270101")
+    assert sorted(state["edges"]) == ["BY:3", "IS:Pop"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("data_type", "label"), [("artists", "Artist"), ("labels", "Label"), ("masters", "Master")])
+async def test_older_entity_copies_do_not_overwrite_newer_ones(neo4j_driver: AsyncDriver, data_type: str, label: str) -> None:
+    processor = Neo4jBatchProcessor(neo4j_driver)
+    field = "title" if data_type == "masters" else "name"
+    for sha256, version in (("h-new", "20261201"), ("h-old", "20261101")):
+        await enqueue(processor, pending(data_type, {"id": "1", field: sha256, "sha256": sha256, "dump_version": version}))
+        assert await processor.flush_queue(data_type) is True
+
+    stored = await one(neo4j_driver, f"MATCH (n:{label} {{id: '1'}}) RETURN n.{field} AS value, n.dump_version AS dump_version")
+    assert stored == {"value": "h-new", "dump_version": "20261201"}
