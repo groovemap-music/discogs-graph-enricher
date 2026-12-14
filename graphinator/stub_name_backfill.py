@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from orjson import JSONDecodeError, loads
+from meteorjson import JSONDecodeError, loads
 
 from graphinator.reference_name import reference_name
 

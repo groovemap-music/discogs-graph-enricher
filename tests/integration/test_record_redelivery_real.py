@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from common.neo4j_resilient import AsyncResilientNeo4jDriver
 from common.outage_backoff import OutageBackoff
-from orjson import dumps
+from meteorjson import dumps
 
 import graphinator.graphinator as graphinator
 from graphinator.batch_processor import BatchConfig, Neo4jBatchProcessor
