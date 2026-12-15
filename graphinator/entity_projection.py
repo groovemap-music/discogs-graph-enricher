@@ -24,6 +24,7 @@ from graphinator.media_projection import (
 from graphinator.person_credits import PRUNE_CREDITED_ON_CYPHER, credited_on_prune_record, person_credit_rows
 from graphinator.record_version import DUMP_VERSION_FIELD, Decision, decide, record_dump_version, stamp_cypher
 from graphinator.reference_name import reference_name
+from graphinator.relationship_projection import artist_prunes, label_prunes
 
 
 async def _should_write(tx: Any, label: str, record: dict[str, Any]) -> bool:
@@ -65,12 +66,16 @@ async def process_artist(tx: Any, record: dict[str, Any]) -> bool:
         dump_version=record_dump_version(record),
     )
 
+    # Withdraw what this version no longer lists, before any merge below.
+    for cypher, records in artist_prunes([record]):
+        await tx.run(cypher, records=records)
+
     members: list[dict[str, Any]] | None = record.get("members")
     if members:
         valid_members = [member for member in members if member.get("id")]
         if valid_members:
             await tx.run(
-                "UNWIND $members AS member MATCH (a:Artist {id: $artist_id}) MERGE (m_a:Artist {id: member.id}) MERGE (m_a)-[:MEMBER_OF]->(a)",
+                "UNWIND $members AS member MATCH (a:Artist {id: $artist_id}) MERGE (m_a:Artist {id: member.id}) MERGE (m_a)-[r:MEMBER_OF]->(a) REMOVE r.mb_created",
                 members=valid_members,
                 artist_id=record["id"],
             )
@@ -80,7 +85,7 @@ async def process_artist(tx: Any, record: dict[str, Any]) -> bool:
         valid_groups = [group for group in groups if group.get("id")]
         if valid_groups:
             await tx.run(
-                "UNWIND $groups AS group MATCH (a:Artist {id: $artist_id}) MERGE (g_a:Artist {id: group.id}) MERGE (a)-[:MEMBER_OF]->(g_a)",
+                "UNWIND $groups AS group MATCH (a:Artist {id: $artist_id}) MERGE (g_a:Artist {id: group.id}) MERGE (a)-[r:MEMBER_OF]->(g_a) REMOVE r.mb_created",
                 groups=valid_groups,
                 artist_id=record["id"],
             )
@@ -110,6 +115,10 @@ async def process_label(tx: Any, record: dict[str, Any]) -> bool:
         sha256=record["sha256"],
         dump_version=record_dump_version(record),
     )
+
+    # Withdraw what this version no longer lists, before any merge below.
+    for cypher, records in label_prunes([record]):
+        await tx.run(cypher, records=records)
 
     parent: dict[str, Any] | None = record.get("parentLabel")
     if parent and parent.get("id"):

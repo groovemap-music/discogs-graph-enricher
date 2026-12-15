@@ -1617,9 +1617,10 @@ class TestLabelTransactionLogic:
         # Should have multiple cypher calls:
         # 1. Hash check
         # 2. Create/update label node
-        # 3. Parent relationship
-        # 4. Sublabels relationships
-        assert mock_tx.run.call_count == 4
+        # 3. Prune the parent and sublabel edges no longer listed
+        # 4. Parent relationship
+        # 5. Sublabels relationships
+        assert mock_tx.run.call_count == 6
         mock_message.ack.assert_called_once()
 
     @pytest.mark.asyncio
@@ -2609,7 +2610,7 @@ class TestLabelTransactionEdgeCases:
 
         # Normalization filters out parentLabel without ID; no SUBLABEL_OF created
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("SUBLABEL_OF" in c for c in calls)
+        assert not any("SUBLABEL_OF" in c and "MERGE" in c for c in calls)
 
     @pytest.mark.asyncio
     @patch("graphinator.graphinator.shutdown_requested", False)
@@ -3024,7 +3025,7 @@ class TestProcessArtistEdgeCases:
         result = await process_artist(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("MEMBER_OF" in c for c in calls)
+        assert not any("MEMBER_OF" in c and "MERGE" in c for c in calls)
 
     @pytest.mark.asyncio
     async def test_group_with_id_creates_relationship(self) -> None:
@@ -3066,7 +3067,7 @@ class TestProcessArtistEdgeCases:
         result = await process_artist(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("MEMBER_OF" in c for c in calls)
+        assert not any("MEMBER_OF" in c and "MERGE" in c for c in calls)
 
     @pytest.mark.asyncio
     async def test_alias_with_id_creates_relationship(self) -> None:
@@ -3108,7 +3109,7 @@ class TestProcessArtistEdgeCases:
         result = await process_artist(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("ALIAS_OF" in c for c in calls)
+        assert not any("ALIAS_OF" in c and "MERGE" in c for c in calls)
 
 
 class TestProcessLabelEdgeCases:
@@ -3133,7 +3134,7 @@ class TestProcessLabelEdgeCases:
         result = await process_label(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("SUBLABEL_OF" in c for c in calls)
+        assert not any("SUBLABEL_OF" in c and "MERGE" in c for c in calls)
 
     @pytest.mark.asyncio
     async def test_parent_label_without_id_skipped(self) -> None:
@@ -3154,7 +3155,7 @@ class TestProcessLabelEdgeCases:
         result = await process_label(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("SUBLABEL_OF" in c for c in calls)
+        assert not any("SUBLABEL_OF" in c and "MERGE" in c for c in calls)
 
 
 class TestProcessMasterEdgeCases:

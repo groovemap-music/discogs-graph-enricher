@@ -230,6 +230,8 @@ See the [performance guide](../docs/performance-guide.md) for detailed tuning gu
 - `CREDITED_TO` - Release credited to a company that made the physical article (properties: `role`, `role_category`, `source`). `role` and `source` are both part of the merge pattern, so a company credited under two roles is two edges to one node and each catalog writes and prunes only its own edges
 - `SAME_AS` - Person is the same entity as an Artist (linked via Discogs artist ID)
 
+A re-imported artist or label prunes the `MEMBER_OF`, `ALIAS_OF` and `SUBLABEL_OF` edges its new version no longer lists, on its own side only: `members`, `groups`, `aliases`, `parentLabel` and `sublabels`. Discogs states a membership and a label hierarchy at both ends, so either record may remove the edge. `MEMBER_OF` is shared with the MusicBrainz enricher: an edge MusicBrainz claims (`source = 'musicbrainz'`) is kept and marked `mb_created`, so MusicBrainz can delete it when it withdraws it too, and a Discogs write that asserts a membership removes `mb_created`.
+
 #### Created by API Syncer
 
 - `COLLECTED` - User has this release in their collection
