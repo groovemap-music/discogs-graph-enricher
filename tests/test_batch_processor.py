@@ -175,7 +175,12 @@ class TestBoundedHolds:
         requeue = AsyncMock()
         with patch.object(processor._engine, "submit", new=AsyncMock()) as submit:
             await processor.add_message(
-                "artists", {"id": "1", "name": "A"}, AsyncMock(), AsyncMock(), requeue_callback=requeue, headers={"x-acquired-count": 1}
+                "artists",
+                {"id": "1", "name": "A", "sha256": "h"},
+                AsyncMock(),
+                AsyncMock(),
+                requeue_callback=requeue,
+                headers={"x-acquired-count": 1},
             )
         delivery = submit.await_args.args[2]
         assert delivery.requeue_callback is requeue
@@ -208,7 +213,7 @@ class TestPoisonIsolationAtDefaultSettings:
 
         processor._process_artists_batch = project  # type: ignore[method-assign]
         for record_id, ack, nack in deliveries:
-            assert await processor.add_message("artists", {"id": record_id, "name": f"Artist {record_id}"}, ack, nack)
+            assert await processor.add_message("artists", {"id": record_id, "name": f"Artist {record_id}", "sha256": f"h{record_id}"}, ack, nack)
         # The periodic flush keeps draining a key whose drain stopped for lack of progress.
         for _ in range(10):
             if await processor.flush_all():
@@ -312,8 +317,8 @@ class TestSharedBatchRuntimeAdapter:
         processor._process_artists_batch = AsyncMock(return_value={1})  # type: ignore[method-assign]
         ack_one, ack_two, reject_two = AsyncMock(), AsyncMock(), AsyncMock()
 
-        assert await processor.add_message("artists", {"id": "1"}, ack_one, AsyncMock())
-        assert await processor.add_message("artists", {"id": "2"}, ack_two, reject_two)
+        assert await processor.add_message("artists", {"id": "1", "sha256": "h1"}, ack_one, AsyncMock())
+        assert await processor.add_message("artists", {"id": "2", "sha256": "h2"}, ack_two, reject_two)
 
         ack_one.assert_awaited_once()
         ack_two.assert_not_awaited()
@@ -334,7 +339,7 @@ class TestSharedBatchRuntimeAdapter:
         )
         ack, nack = AsyncMock(), AsyncMock()
 
-        assert await processor.add_message("artists", {"id": "1"}, ack, nack)
+        assert await processor.add_message("artists", {"id": "1", "sha256": "h1"}, ack, nack)
 
         snapshot = processor._engine.snapshot()
         assert snapshot["pending"]["artists"] == 1  # type: ignore[index]
@@ -352,7 +357,7 @@ class TestSharedBatchRuntimeAdapter:
         processor._process_artists_batch = AsyncMock(side_effect=ValueError("poison"))  # type: ignore[method-assign]
         ack, nack = AsyncMock(), AsyncMock()
 
-        assert await processor.add_message("artists", {"id": "1"}, ack, nack)
+        assert await processor.add_message("artists", {"id": "1", "sha256": "h1"}, ack, nack)
 
         ack.assert_not_awaited()
         nack.assert_awaited_once()
@@ -410,7 +415,7 @@ class TestSharedBatchRuntimeAdapter:
         processor = Neo4jBatchProcessor(MagicMock(), BatchConfig(batch_size=1))
         processor._process_artists_batch = block  # type: ignore[method-assign]
         ack, nack = AsyncMock(), AsyncMock()
-        task = asyncio.create_task(processor.add_message("artists", {"id": "1"}, ack, nack))
+        task = asyncio.create_task(processor.add_message("artists", {"id": "1", "sha256": "h1"}, ack, nack))
         await entered.wait()
 
         task.cancel()
@@ -428,7 +433,7 @@ class TestSharedBatchRuntimeAdapter:
         ack = AsyncMock()
 
         with patch.object(gm_telemetry, "record_batch_flush", side_effect=RuntimeError("metrics down")):
-            assert await processor.add_message("artists", {"id": "1"}, ack, AsyncMock())
+            assert await processor.add_message("artists", {"id": "1", "sha256": "h1"}, ack, AsyncMock())
 
         ack.assert_awaited_once()
 

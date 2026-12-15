@@ -58,7 +58,7 @@ from graphinator.queue_names import (
 from graphinator.queue_names import (
     queue_name as catalog_queue_name,
 )
-from graphinator.record_version import has_invalid_dump_version
+from graphinator.record_version import has_invalid_dump_version, has_missing_hash
 
 
 if TYPE_CHECKING:
@@ -2248,8 +2248,8 @@ def make_message_handler(
                         record,
                         message.ack,
                         # requeue=False: this callback nacks permanently-invalid
-                        # input (unknown data_type, missing 'id', normalize failure,
-                        # poison batch) — send it straight to the DLQ instead of
+                        # input (unknown data_type, missing 'id' or 'sha256', normalize
+                        # failure, poison batch) — send it straight to the DLQ instead of
                         # retrying what cannot succeed. Transient failures are held
                         # in memory and retried, and never nack.
                         lambda: message.nack(requeue=False),
@@ -2298,6 +2298,14 @@ def make_message_handler(
                     # A version that cannot be ordered can neither be gated nor stamped.
                     logger.error("❌ Message carries a malformed dump_version, dead-lettering", data_type=data_type)
                     consumed_error_type = "InvalidDumpVersionError"
+                    gm_telemetry.record_message(entity, "failed", time.perf_counter() - started)
+                    await message.nack(requeue=False)
+                    return
+                if has_missing_hash(record):
+                    # Without a sha256 the hash gate cannot compare the record, and the
+                    # write would fail on every redelivery: dead-letter it now.
+                    logger.error("❌ Message missing 'sha256' field, dead-lettering", data_type=data_type)
+                    consumed_error_type = "MissingContentHashError"
                     gm_telemetry.record_message(entity, "failed", time.perf_counter() - started)
                     await message.nack(requeue=False)
                     return

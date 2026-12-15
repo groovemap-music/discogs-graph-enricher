@@ -2129,6 +2129,7 @@ class TestMasterMessageErrorHandling:
         return {
             "id": "12345",
             "title": "Test Master",
+            "sha256": "test_hash",
             "artists": [{"id": "1", "name": "Artist 1"}],
             "genres": ["Rock"],
             "styles": ["Alternative"],
@@ -2663,6 +2664,7 @@ class TestReleaseMessageErrorHandling:
         sample_release_data = {
             "id": "123",
             "title": "Test Release",
+            "sha256": "test_hash",
             "artists": [{"id": "1", "name": "Artist 1"}],
         }
 

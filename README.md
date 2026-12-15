@@ -48,6 +48,9 @@ See the
 
 The service consumes the `artists`, `labels`, `masters`, and `releases` queues from
 the promoted [`groovemap.catalog-events` v1 contract](contracts/catalog-events/v1/contract.json).
+Each data event must match the contract's promoted
+[event schema](contracts/catalog-events/v1/schemas/event.schema.json), which requires
+`id` and `sha256`; a record missing either is dead-lettered.
 It also handles `file_complete` and `extraction_complete` control messages. Exchange
 and queue names are generated from that contract rather than duplicated in application
 code.

@@ -38,8 +38,10 @@ from graphinator.record_version import (
     Decision,
     decide,
     has_invalid_dump_version,
+    has_missing_hash,
     latest_per_id,
     record_dump_version,
+    record_hash,
     stamp_cypher,
 )
 from graphinator.reference_name import reference_name
@@ -134,7 +136,7 @@ class Neo4jBatchProjector:
         ]
 
     def _rejects(self, data: dict[str, Any], *, has_id: bool) -> bool:
-        """Whether a record is invalid input to dead-letter: no id, or a malformed dump_version."""
+        """Whether a record is invalid input to dead-letter: no id, a malformed dump_version, or no sha256."""
         if not has_id:
             self.logger.warning(
                 "⚠️ Message missing required 'id' field, will nack",
@@ -144,6 +146,12 @@ class Neo4jBatchProjector:
         if has_invalid_dump_version(data):
             self.logger.warning(
                 "⚠️ Message carries a malformed dump_version, will nack",
+                record_id=str(data.get("id")),
+            )
+            return True
+        if has_missing_hash(data):
+            self.logger.warning(
+                "⚠️ Message missing required 'sha256' field, will nack",
                 record_id=str(data.get("id")),
             )
             return True
@@ -174,7 +182,7 @@ class Neo4jBatchProjector:
         for record in kept:
             stored_hash, stored_version = stored.get(str(record["id"]), (None, None))
             version = record_dump_version(record)
-            decision = decide(stored_hash, stored_version, record.get("sha256"), version)
+            decision = decide(stored_hash, stored_version, record_hash(record), version)
             if decision is Decision.WRITE:
                 to_write.append({**record, DUMP_VERSION_FIELD: version})
             elif decision is Decision.STAMP:

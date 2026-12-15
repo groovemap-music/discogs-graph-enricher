@@ -325,6 +325,9 @@ DATA_TYPES = ["artists", "labels", "masters", "releases"]
 
 - SHA256 hash stored on each node
 - Skip processing if hash already exists
+- A record without a `sha256` string, which the catalog-events v1 event schema
+  requires, is dead-lettered: the gate has nothing to compare, and it would
+  otherwise read as already up to date and be acknowledged without a write.
 - Ensures idempotent operations
 - `dump_version` (the YYYYMMDD dump a record was extracted from, when the producer
   stamps it) stored on each node. A copy older than the stored version is skipped and

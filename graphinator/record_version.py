@@ -13,6 +13,12 @@ MusicBrainz producer). Each node stores the version it was written from, and a c
 older than the stored version is skipped. Records from a producer that does not stamp
 the field yet keep the hash gate, but cannot overwrite a node a versioned record
 already wrote: nothing proves they are newer.
+
+The hash gate needs a hash. The catalog-events v1 event schema requires every data
+event to carry ``sha256`` as a string. A record without one cannot be compared: a
+missing incoming hash equals the missing stored hash of a node that is not in the
+graph, so the record would read as "already up to date" and be acknowledged without
+a write. Such a record is invalid input and is dead-lettered before it is gated.
 """
 
 from __future__ import annotations
@@ -27,12 +33,30 @@ if TYPE_CHECKING:
 
 
 DUMP_VERSION_FIELD = "dump_version"
+HASH_FIELD = "sha256"
 
 _DUMP_VERSION = re.compile(r"[0-9]{8}")
 
 
 class InvalidDumpVersionError(ValueError):
     """A record carries a ``dump_version`` that is not a YYYYMMDD version."""
+
+
+class MissingContentHashError(ValueError):
+    """A record carries no ``sha256`` string, so the hash gate cannot compare it."""
+
+
+def record_hash(record: dict[str, Any]) -> str:
+    """Return the record's content hash, the ``sha256`` string the event schema requires."""
+    value = record.get(HASH_FIELD)
+    if not isinstance(value, str):
+        raise MissingContentHashError(f"{HASH_FIELD} must be a string")
+    return value
+
+
+def has_missing_hash(record: dict[str, Any]) -> bool:
+    """Whether the record lacks the ``sha256`` string the hash gate compares."""
+    return not isinstance(record.get(HASH_FIELD), str)
 
 
 def record_dump_version(record: dict[str, Any]) -> str | None:
@@ -71,11 +95,12 @@ class Decision(Enum):
     """Leave the graph alone: the copy is unchanged, or older than what the graph holds."""
 
 
-def decide(stored_hash: str | None, stored_version: str | None, incoming_hash: str | None, incoming_version: str | None) -> Decision:
+def decide(stored_hash: str | None, stored_version: str | None, incoming_hash: str, incoming_version: str | None) -> Decision:
     """Decide whether an incoming copy may write over the node the graph holds.
 
     ``stored_*`` are ``None`` for a missing node and for a stub another record
-    created by reference.
+    created by reference. ``incoming_hash`` is never ``None``: a record without one
+    is rejected before it reaches the gate (see :func:`record_hash`).
     """
     if stored_version is not None:
         if incoming_version is None or incoming_version < stored_version:
