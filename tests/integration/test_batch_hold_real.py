@@ -102,7 +102,6 @@ async def build(monkeypatch: pytest.MonkeyPatch, *, max_requeues: int | None) ->
     )
     config = BatchConfig(
         batch_size=10,
-        min_batch_size=1,
         flush_interval=FLUSH_INTERVAL_S,
         backoff_initial=0.05,
         backoff_max=BACKOFF_MAX_S,
