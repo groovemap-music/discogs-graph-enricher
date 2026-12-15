@@ -52,6 +52,18 @@ DEFAULT_MAX_PENDING = 1000
 PENDING_PER_PREFETCH = 4
 
 
+def poison_isolation_retries(batch_size: int) -> int:
+    """Return the consecutive deterministic failures it takes to reach a batch of one.
+
+    The engine halves the batch after every failed write and dead-letters the whole batch it
+    holds once the poison budget is spent. Each failing write is a prefix of the one before, so
+    the batch that fails ``batch_size.bit_length()`` times in a row has been halved to the one
+    record at its head: 100, 50, 25, 12, 6, 3, 1 is seven writes. A smaller budget dead-letters
+    healthy records together with the failing one.
+    """
+    return batch_size.bit_length()
+
+
 @dataclass
 class BatchConfig:
     """Owner configuration translated one-for-one to ``BatchPolicy``."""
@@ -60,12 +72,14 @@ class BatchConfig:
     flush_interval: float = 5.0
     max_pending: int = DEFAULT_MAX_PENDING
     max_concurrent_flushes: int = 2
-    min_batch_size: int = 10
     backoff_initial: float = 1.0
     backoff_max: float = 30.0
     backoff_multiplier: float = 2.0
     max_flush_retries: int = 5
-    max_poison_retries: int = 5
+    # Consecutive deterministic failures before the batch being written is dead-lettered. The batch halves
+    # down to one record on each failure, so the budget must reach a batch of one or healthy records are
+    # dead-lettered with the failing one. None derives it from batch_size (see poison_budget).
+    max_poison_retries: int | None = None
     # Longest a delivery may be held in transient backoff before it is returned to RabbitMQ with
     # requeue=True. None disables the bound. __post_init__ checks it against the broker deadline.
     max_hold_s: float | None = DEFAULT_MAX_HOLD_S
@@ -80,6 +94,7 @@ class BatchConfig:
     prefetch_count: int | None = None
 
     def __post_init__(self) -> None:
+        self.poison_budget()
         if self.prefetch_count is not None and self.max_pending < self.prefetch_count * PENDING_PER_PREFETCH:
             raise ValueError(
                 f"max_pending={self.max_pending} is below {PENDING_PER_PREFETCH} x the consumer prefetch "
@@ -101,6 +116,24 @@ class BatchConfig:
                 f"can reach {worst_case_s:g} s, which is not below the {BROKER_CONSUMER_TIMEOUT_S:g} s consumer_timeout"
             )
 
+    def poison_budget(self) -> int:
+        """Return the poison budget, which always reaches a batch of one record.
+
+        The derived budget isolates the failing record and then tries it once more on its own
+        before it is dead-lettered: 8 for the default batch of 100. An explicit budget that cannot
+        reach a batch of one is refused, also after ``NEO4J_BATCH_SIZE`` raises the batch size.
+        """
+        needed = poison_isolation_retries(self.batch_size)
+        if self.max_poison_retries is None:
+            return needed + 1
+        if self.max_poison_retries < needed:
+            raise ValueError(
+                f"max_poison_retries={self.max_poison_retries} cannot isolate a failing record in a batch of "
+                f"{self.batch_size}: halving it to one record takes {needed} failed writes, so healthy records "
+                "would be dead-lettered with it"
+            )
+        return self.max_poison_retries
+
     def runtime_policy(self) -> BatchPolicy:
         """Return the dependency-light runtime policy for this service."""
         return BatchPolicy(
@@ -108,12 +141,13 @@ class BatchConfig:
             flush_interval_s=self.flush_interval,
             max_pending=self.max_pending,
             max_concurrent_flushes=self.max_concurrent_flushes,
-            min_batch_size=min(self.min_batch_size, self.batch_size),
+            # The batch must be able to shrink to the single failing record, so there is no floor above one.
+            min_batch_size=1,
             backoff_initial_s=self.backoff_initial,
             backoff_max_s=self.backoff_max,
             backoff_multiplier=self.backoff_multiplier,
             max_drain_retries=self.max_flush_retries,
-            max_poison_retries=self.max_poison_retries,
+            max_poison_retries=self.poison_budget(),
             max_hold_s=self.max_hold_s,
             max_requeues=self.max_requeues,
             max_write_s=self.max_write_s,
@@ -235,12 +269,16 @@ class Neo4jBatchObserver:
         delay_s: float,
         span: Any,
     ) -> None:
+        error = None
         if isinstance(span, _FlushObservation):
             span.mark_failed()
+            error = span.error
+        # The type only: a Neo4j error message can quote record values.
         logger.warning(
             "Batch write retained for retry",
             data_type=key,
             failure_kind=kind.value,
+            error_type=type(error).__name__ if error is not None else None,
             attempt=attempt,
             delay_seconds=round(delay_s, 3),
         )
@@ -296,7 +334,6 @@ class Neo4jBatchProcessor:
             logger.warning("Invalid NEO4J_BATCH_SIZE, using default", value=value, default=self.config.batch_size)
             return
         self.config.batch_size = size
-        self.config.min_batch_size = min(self.config.min_batch_size, size)
         logger.info("Using batch size from environment", batch_size=size)
 
     async def add_message(

@@ -88,7 +88,11 @@ catalog.
 
 - Transient Neo4j failures are retried with bounded backoff, and a record that keeps
   failing reaches the dead-letter queue at a stated bound.
-- Poison records are isolated so healthy records in the same batch can complete.
+- A record Neo4j refuses is isolated: each failed write halves the batch, down to the one
+  failing record, and only that record is dead-lettered. The healthy records in the same
+  batch are written and acknowledged. See
+  [replaying a dead-letter queue](docs/database-resilience.md#replaying-a-dead-letter-queue)
+  for getting dead letters back once the cause is fixed.
 - Shutdown first cancels consumers, then drains or safely re-enqueues in-flight work;
   a delivery is never negatively acknowledged while its consumer is still subscribed.
 - Pending batch writes are drained before the Neo4j driver closes. Detached

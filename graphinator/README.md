@@ -640,7 +640,7 @@ in the `deployment` repository for the full cross-service metric catalog and das
 - Graceful handling of malformed messages
 - Transaction rollback on failures
 - Transient database failures use bounded retry and safe re-enqueue behavior
-- Poison records are isolated from healthy batch records
+- A record Neo4j refuses is dead-lettered alone; the healthy records batched with it are written
 - Shutdown cancels consumers before unsettled deliveries can be requeued
 - Comprehensive exception logging
 

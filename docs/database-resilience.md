@@ -29,9 +29,14 @@ flowchart LR
 - In batch mode, transient Neo4j errors put the records back at the front of the local
   entity queue, reduce the effective batch size, and apply bounded backoff. They do
   not increment the poison counter or nack records to the dead-letter queue.
-- A repeated deterministic batch failure is isolated and nacked without requeue only
-  after the poison retry threshold. Healthy records from the batch can still be
-  acknowledged.
+- A deterministic batch failure (any error not classified as transient) halves the batch
+  and retries it at once. The batch can shrink to a single record, and the poison budget is
+  sized to get there: a batch of `NEO4J_BATCH_SIZE` records takes its bit length in failed
+  writes to reach the record that fails (100, 50, 25, 12, 6, 3, 1 is 7 for the default 100),
+  and the budget allows one more try of that record alone, so 8 by default. Only the record
+  that still fails is nacked without requeue to the DLQ; the healthy records around it are
+  written and acknowledged, each once. A successful write resets the count, and the batch
+  grows back by one record per successful write.
 - In non-batch mode, every requeue waits on the outage backoff, 2 s doubling to 60 s,
   because RabbitMQ 4.3.5 and 4.4.0 do not spend `x-delivery-limit` on `nack(requeue=True)`:
   a nacked record comes straight back and never dead-letters. Once the broker's
@@ -62,6 +67,36 @@ requeues the delivery and leaves the channel open. Its dead-letter
 exchange and queue append `.dlx` and `.dlq` to the main queue name. These values are
 generated from the promoted catalog-event contract and frozen by tests; changing them
 requires a coordinated wire migration.
+
+## Replaying a dead-letter queue
+
+A record reaches an entity's `.dlq` because Neo4j refused it every time it was tried alone, a
+malformed body or record was rejected on arrival, or a held delivery used up its requeue
+budget during an outage. Replay only once the cause is gone: a record that still fails is
+dead-lettered again, on its own.
+
+1. Find why the records failed: each failed write logs `Batch write retained for retry` with
+   the entity, `failure_kind=deterministic` and the exception's `error_type`, and the
+   `flush neo4j {entity}` span carries the same `error.type`.
+2. Fix the cause, or wait out the outage, and confirm the service is healthy.
+3. Replay with the operations console's dead-letter **Replay** action, or catalog-api's
+   [`POST /api/admin/dlq/replay/{queue}`](https://github.com/groovemap-music/catalog-api/blob/main/docs/admin-guide.md#dead-letter-queue-replay),
+   naming the `.dlq` from the table above. It moves up to 5,000 dead letters per call back to
+   the work queue and drops the broker's `x-*` headers, so each record's requeue count starts
+   over. Repeat until `remaining` is `0`.
+4. Watch the `.dlq` depth: a record that comes back has the same cause, and replaying it
+   again will not help.
+
+A replayed record passes the same write gates as any other delivery, including the one that
+keeps an older copy of a record from overwriting a newer one (see
+[deduplication and ordering](../graphinator/README.md#deduplication-and-ordering)). If it
+carries `dump_version` and the node was written from a later dump, it is skipped and
+acknowledged, so a late replay cannot overwrite newer data or prune its edges. Discogs
+ingestion does not stamp `dump_version` yet, and until it does nothing tells a replayed copy
+from a newer one: a record whose content changed in the meantime is overwritten with the
+older copy. Until then, replay an entity's DLQ before the next dump of that entity starts
+loading. After that, purge it instead and let the newer dump carry the records. DLQs are
+capped by broker policy and drop their oldest messages first, so act on them soon.
 
 ## Operations
 
