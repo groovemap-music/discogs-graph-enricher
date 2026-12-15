@@ -26,8 +26,8 @@ from common import (
 from common.batch import DEFAULT_MAX_WRITE_S
 from common.db_resilience import DatabaseUnavailableError
 from common.telemetry import setup_telemetry, shutdown_telemetry, start_event_loop_monitor
+from meteorjson import loads
 from neo4j.exceptions import ServiceUnavailable, SessionExpired, TransientError
-from orjson import loads
 
 from graphinator import label_longevity_rank, maintenance_paging
 from graphinator import telemetry as gm_telemetry
