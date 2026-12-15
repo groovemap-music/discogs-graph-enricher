@@ -22,7 +22,7 @@ from graphinator.media_projection import (
     resolve_media_block,
 )
 from graphinator.person_credits import PRUNE_CREDITED_ON_CYPHER, credited_on_prune_record, person_credit_rows
-from graphinator.record_version import DUMP_VERSION_FIELD, Decision, decide, record_dump_version, stamp_cypher
+from graphinator.record_version import DUMP_VERSION_FIELD, Decision, decide, record_dump_version, record_hash, stamp_cypher
 from graphinator.reference_name import reference_name
 from graphinator.relationship_projection import artist_prunes, label_prunes
 
@@ -41,7 +41,7 @@ async def _should_write(tx: Any, label: str, record: dict[str, Any]) -> bool:
     stored_hash = existing["hash"] if existing else None
     stored_version = existing.get("version") if existing else None
     version = record_dump_version(record)
-    decision = decide(stored_hash, stored_version, record.get("sha256"), version)
+    decision = decide(stored_hash, stored_version, record_hash(record), version)
     if decision is Decision.STAMP:
         await tx.run(stamp_cypher(label), rows=[{"id": record["id"], DUMP_VERSION_FIELD: version}])
     return decision is Decision.WRITE

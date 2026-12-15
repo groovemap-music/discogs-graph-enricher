@@ -29,7 +29,7 @@ from neo4j.exceptions import ServiceUnavailable, SessionExpired, TransientError
 
 from graphinator import telemetry as gm_telemetry
 from graphinator.batch_projection import Neo4jBatchProjector
-from graphinator.record_version import has_invalid_dump_version
+from graphinator.record_version import has_invalid_dump_version, has_missing_hash
 
 
 if TYPE_CHECKING:
@@ -361,6 +361,12 @@ class Neo4jBatchProcessor:
             return False
         if has_invalid_dump_version(data):
             logger.error("Message carries a malformed dump_version", data_type=data_type)
+            await nack_callback()
+            return False
+        if has_missing_hash(data):
+            # The hash gate would read a missing hash as equal to a missing node's, and
+            # acknowledge the record without writing it.
+            logger.error("Message missing 'sha256' field", data_type=data_type)
             await nack_callback()
             return False
         try:

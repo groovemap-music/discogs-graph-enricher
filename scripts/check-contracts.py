@@ -24,6 +24,13 @@ with (ROOT / "pyproject.toml").open("rb") as source:
     pyproject = tomllib.load(source)
 
 assert digest(ROOT / "contracts/catalog-events/v1/contract.json") == catalog_source["contract_sha256"]
+# The contract names its event schema and pins its digest; the schema is promoted with it.
+catalog_contract = json.loads((ROOT / "contracts/catalog-events/v1/contract.json").read_text())
+event_schema = ROOT / "contracts/catalog-events/v1" / catalog_contract["event_schema"]
+assert event_schema.is_file(), f"{event_schema.relative_to(ROOT)} is named by the contract but not promoted"
+assert digest(event_schema) == catalog_contract["event_schema_sha256"], (
+    f"{event_schema.relative_to(ROOT)} differs from the event_schema_sha256 contract.json pins"
+)
 assert digest(ROOT / "graphinator/catalog_contract.py") == catalog_source["binding_sha256"]
 assert digest(ROOT / "contracts/persistence/v1/compatibility.json") == persistence_source["contract_sha256"]
 assert compatibility["contract"] == "groovemap.persistence"
