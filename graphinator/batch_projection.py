@@ -43,6 +43,7 @@ from graphinator.record_version import (
     stamp_cypher,
 )
 from graphinator.reference_name import reference_name
+from graphinator.relationship_projection import artist_prunes, label_prunes
 
 
 if TYPE_CHECKING:
@@ -233,6 +234,10 @@ class Neo4jBatchProjector:
                     artists=artists_to_process,
                 )
 
+                # Withdraw what the new versions no longer list, before any merge below.
+                for cypher, records in artist_prunes(artists_to_process):
+                    await tx.run(cypher, records=records)
+
                 # Process all member relationships
                 members_data = []
                 for artist in artists_to_process:
@@ -251,7 +256,8 @@ class Neo4jBatchProjector:
                         UNWIND $members AS rel
                         MATCH (a:Artist {id: rel.artist_id})
                         MERGE (m:Artist {id: rel.member_id})
-                        MERGE (m)-[:MEMBER_OF]->(a)
+                        MERGE (m)-[r:MEMBER_OF]->(a)
+                        REMOVE r.mb_created
                         """,
                         members=members_data,
                     )
@@ -274,7 +280,8 @@ class Neo4jBatchProjector:
                         UNWIND $groups AS rel
                         MATCH (a:Artist {id: rel.artist_id})
                         MERGE (g:Artist {id: rel.group_id})
-                        MERGE (a)-[:MEMBER_OF]->(g)
+                        MERGE (a)-[r:MEMBER_OF]->(g)
+                        REMOVE r.mb_created
                         """,
                         groups=groups_data,
                     )
@@ -345,6 +352,10 @@ class Neo4jBatchProjector:
                     """,
                     labels=labels_to_process,
                 )
+
+                # Withdraw what the new versions no longer list, before any merge below.
+                for cypher, records in label_prunes(labels_to_process):
+                    await tx.run(cypher, records=records)
 
                 # Process parent label relationships
                 parent_data = []

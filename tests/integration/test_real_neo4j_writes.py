@@ -2052,3 +2052,68 @@ async def test_older_entity_copies_do_not_overwrite_newer_ones(neo4j_driver: Asy
 
     stored = await one(neo4j_driver, f"MATCH (n:{label} {{id: '1'}}) RETURN n.{field} AS value, n.dump_version AS dump_version")
     assert stored == {"value": "h-new", "dump_version": "20261201"}
+
+
+async def relationship_edges(driver: AsyncDriver) -> set[tuple[str, str, str, str | None, bool | None]]:
+    """Every artist and label relationship, with the MusicBrainz provenance it carries."""
+    async with driver.session(database="neo4j") as session:
+        result = await session.run(
+            "MATCH (a)-[r:MEMBER_OF|ALIAS_OF|SUBLABEL_OF]->(b) "
+            "RETURN a.id AS start, type(r) AS type, b.id AS end, r.source AS source, r.mb_created AS created"
+        )
+        return {(row["start"], row["type"], row["end"], row["source"], row["created"]) async for row in result}
+
+
+async def write_one(driver: AsyncDriver, path: str, data_type: str, record: dict[str, Any]) -> None:
+    """Deliver one record through the single-record or the batch write path."""
+    if path == "single":
+        process = {"artists": process_artist, "labels": process_label}[data_type]
+        async with driver.session(database="neo4j") as session:
+            await session.execute_write(process, record)
+        return
+    processor = Neo4jBatchProcessor(driver, BatchConfig(batch_size=1, flush_interval=60))
+    message = pending(data_type, record)
+    await enqueue(processor, message)
+    await processor.flush_all()
+    message.ack_callback.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+async def test_relationships_a_newer_record_no_longer_lists_are_withdrawn(neo4j_driver: AsyncDriver, path: str) -> None:
+    """Members, groups, aliases, parent and sublabels go; MusicBrainz memberships stay."""
+    artist = {"id": "3", "name": "Band", "sha256": "v1", "dump_version": "20260101"}
+    label = {"id": "L", "name": "Label", "sha256": "v1", "dump_version": "20260101"}
+    refs = lambda *ids: [{"id": reference} for reference in ids]  # noqa: E731
+    await write_one(
+        neo4j_driver,
+        path,
+        "artists",
+        {**artist, "members": refs("10", "11", "12"), "groups": refs("20", "21"), "aliases": refs("30", "31")},
+    )
+    await write_one(neo4j_driver, path, "labels", {**label, "parentLabel": {"id": "P1"}, "sublabels": refs("S1", "S2")})
+    async with neo4j_driver.session(database="neo4j") as session:
+        # MusicBrainz confirms one membership Discogs wrote and creates one of its own.
+        await session.run("MATCH (:Artist {id: '12'})-[r:MEMBER_OF]->() SET r.source = 'musicbrainz'")
+        await session.run("MATCH (a:Artist {id: '3'}) CREATE (:Artist {id: '40'})-[:MEMBER_OF {source: 'musicbrainz', mb_created: true}]->(a)")
+
+    newer = {"sha256": "v2", "dump_version": "20260201"}
+    await write_one(
+        neo4j_driver,
+        path,
+        "artists",
+        {**artist, **newer, "members": refs("10", "40"), "groups": refs("20"), "aliases": refs("30")},
+    )
+    await write_one(neo4j_driver, path, "labels", {**label, **newer, "parentLabel": {"id": "P2"}, "sublabels": refs("S1")})
+
+    assert await relationship_edges(neo4j_driver) == {
+        ("10", "MEMBER_OF", "3", None, None),
+        # Dropped by Discogs, still claimed by MusicBrainz, which may now delete it.
+        ("12", "MEMBER_OF", "3", "musicbrainz", True),
+        # Now asserted by Discogs too, so MusicBrainz may no longer delete it.
+        ("40", "MEMBER_OF", "3", "musicbrainz", None),
+        ("3", "MEMBER_OF", "20", None, None),
+        ("30", "ALIAS_OF", "3", None, None),
+        ("L", "SUBLABEL_OF", "P2", None, None),
+        ("S1", "SUBLABEL_OF", "L", None, None),
+    }
