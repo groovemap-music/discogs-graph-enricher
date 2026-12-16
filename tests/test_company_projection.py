@@ -422,22 +422,14 @@ async def test_country_is_null_when_the_release_has_none(path: Any, country: Any
     assert release_country_written(tx) is None
 
 
+@pytest.mark.parametrize("path", PATHS)
 @pytest.mark.asyncio
-async def test_country_is_set_on_create_and_on_match_in_the_single_record_path() -> None:
-    """A release that already exists has its country corrected, not only its title."""
-    tx = await run_single(release_event(country="US"))
-
-    cypher = tx.release_node.cypher
-    assert "ON CREATE SET r.title = $title, r.year = $year, r.country = $country," in cypher
-    assert "ON MATCH SET r.title = $title, r.year = $year, r.country = $country," in cypher
-
-
-@pytest.mark.asyncio
-async def test_country_is_set_unconditionally_in_the_batched_path() -> None:
-    """The batched MERGE's single SET is both branches of the single-record path."""
-    tx = await run_batch([release_event(country="US")])
+async def test_country_is_set_unconditionally(path: Any) -> None:
+    """A release that already exists has its country corrected, not only its title: the MERGE's one SET covers create and match."""
+    tx = await run_path(path, release_event(country="US"))
 
     assert "r.country = release.country," in tx.release_node.cypher
+    assert "ON CREATE" not in tx.release_node.cypher
 
 
 # --- the two paths agree -----------------------------------------------------------

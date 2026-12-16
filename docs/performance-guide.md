@@ -15,7 +15,7 @@ For those concerns use the owning repositories:
 
 | Variable | Default | Effect |
 | --- | ---: | --- |
-| `NEO4J_BATCH_MODE` | `true` | Use per-entity batch queues and projection transactions. |
+| `NEO4J_BATCH_MODE` | `true` | Use per-entity batch queues and projection transactions. Accepts `true`/`1`/`yes`/`on` and `false`/`0`/`no`/`off` (case-insensitive); any other value stops startup. Both settings write the same graph. |
 | `NEO4J_BATCH_SIZE` | `100` | Target records in each Neo4j flush. |
 | `NEO4J_BATCH_FLUSH_INTERVAL` | `5.0` | Maximum seconds a low-volume batch waits for a periodic flush. |
 | `NEO4J_BATCH_MAX_HOLD_S` | `1500` | Longest a delivery waits out a Neo4j outage in memory before it goes back to RabbitMQ with `requeue=True`. Startup rejects values where hold + flush interval + the 30 s backoff cap reach the 1800 s `consumer_timeout`. |

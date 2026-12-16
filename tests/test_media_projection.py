@@ -105,8 +105,14 @@ class RecordingTx:
 
     @property
     def release_node(self) -> RecordedCall:
-        (call,) = self.matching("MERGE (r:Release {id: $id})") or self.matching("MERGE (r:Release {id: release.id})")
+        (call,) = self.matching("MERGE (r:Release {id: release.id})")
         return call
+
+    @property
+    def release(self) -> dict[str, Any]:
+        """The one release row the node write was handed (both paths write through the same UNWIND)."""
+        (release,) = self.release_node.params["releases"]
+        return release
 
 
 async def run_single(record: dict[str, Any], tx: RecordingTx | None = None) -> RecordingTx:
@@ -165,7 +171,7 @@ async def test_single_path_projects_every_design_fixture(name: str) -> None:
     tx = await run_single(release_event(fixture))
 
     assert merged_rows(tx) == expected_rows(fixture)
-    assert tx.release_node.params["media_families"] == fixture["expected"]["families"]
+    assert tx.release["media_families"] == fixture["expected"]["families"]
 
 
 @pytest.mark.parametrize("name", fixture_names())
@@ -255,10 +261,10 @@ async def test_deprecated_formats_alias_is_still_written() -> None:
     """`r.formats` keeps its raw Discogs names alongside the canonical families."""
     tx = await run_single(release_event(load_fixture("discogs-box-set-cd-and-vinyl")))
 
-    assert tx.release_node.params["formats"] == ["Box Set", "CD", "Vinyl"]
-    assert tx.release_node.params["media_families"] == ["optical", "vinyl"]
-    assert "r.formats = $formats" in tx.release_node.cypher
-    assert "r.media_families = $media_families" in tx.release_node.cypher
+    assert tx.release["format_names"] == ["Box Set", "CD", "Vinyl"]
+    assert tx.release["media_families"] == ["optical", "vinyl"]
+    assert "r.formats = release.format_names" in tx.release_node.cypher
+    assert "r.media_families = release.media_families" in tx.release_node.cypher
 
 
 @pytest.mark.asyncio
@@ -286,7 +292,7 @@ async def test_unmapped_only_release_gets_no_edges_and_empty_families() -> None:
     tx = await run_single(release_event(fixture))
 
     assert tx.media_merges == []
-    assert tx.release_node.params["media_families"] == []
+    assert tx.release["media_families"] == []
     (prune,) = tx.media_prunes
     assert prune.params["records"] == [{"release_id": "R1", "keep": []}]
 
@@ -389,7 +395,7 @@ async def test_legacy_events_without_media_still_populate_the_graph(name: str) -
 
     tx = await run_single(legacy)
 
-    assert tx.release_node.params["media_families"] == fixture["expected"]["families"]
+    assert tx.release["media_families"] == fixture["expected"]["families"]
     assert [row["medium"] for row in merged_rows(tx)] == [row["medium"] for row in expected_rows(fixture)]
 
 
@@ -411,7 +417,7 @@ async def test_event_with_neither_media_nor_formats_is_not_half_populated() -> N
     """No media at all is an empty family list and an empty keep-list, never a crash."""
     tx = await run_single({"id": "R9", "title": "Bare", "sha256": "h"})
 
-    assert tx.release_node.params["media_families"] == []
+    assert tx.release["media_families"] == []
     assert tx.media_merges == []
     (prune,) = tx.media_prunes
     assert prune.params["records"] == [{"release_id": "R9", "keep": []}]

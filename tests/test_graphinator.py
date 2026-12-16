@@ -13,6 +13,7 @@ from aio_pika.abc import AbstractIncomingMessage
 from meteorjson import dumps
 
 from graphinator import telemetry as gm_telemetry
+from graphinator.batch_projection import PRUNE_RELEASE_EDGES_CYPHER
 from graphinator.graphinator import (
     StartupError,
     compute_genre_style_stats,
@@ -1759,17 +1760,17 @@ class TestMasterTransactionLogic:
         ):
             await on_master_message(mock_message)
 
-        # Should have multiple cypher calls:
+        # The single-record path runs the batch path's statements for a one-record batch:
         # 1. Hash check
         # 2. Create master node
-        # 3. Artist relationships
-        # 4. Genre relationships
-        # 5. Style relationships
+        # 3-5. Three prune queries (BY/Genre-IS/Style-IS) that drop associations the
+        #      record's new version no longer asserts before the additive MERGEs
+        # 6. Artist relationships
+        # 7-8. Genre nodes, then genre relationships
+        # 9-10. Style nodes, then style relationships
         # No genre-style (PART_OF) connection: multiple genres make the style-belongs-to
         # -genre assertion ambiguous, so it is skipped.
-        # Plus 3 prune queries (BY/Genre-IS/Style-IS) that drop associations the record's
-        # new version no longer asserts before the additive MERGEs.
-        assert mock_tx.run.call_count == 8
+        assert mock_tx.run.call_count == 10
         mock_message.ack.assert_called_once()
 
     @pytest.mark.asyncio
@@ -1881,21 +1882,22 @@ class TestReleaseTransactionLogic:
         ):
             await on_release_message(mock_message)
 
-        # Should have multiple cypher calls for all relationships
+        # The single-record path runs the batch path's statements for a one-record batch:
         # 1. Hash check
         # 2. Create release node
-        # 3. Artist relationships
-        # 4. Label relationships
-        # 5. Master relationship
-        # 6. Genre relationships
-        # 7. Style relationships
-        # 8. Genre-style connections
-        # ...plus 5 prune queries (BY/ON/DERIVED_FROM/Genre-IS/Style-IS) that drop
-        # associations the record's new version no longer asserts,
-        # plus the ISSUED_ON prune, which runs for every release (gm-…-sq6.2). This
-        # record carries no media, so no Medium MERGE follows it. The CREDITED_ON prune
-        # also runs for every release, so a credit Discogs removed stops counting.
-        assert mock_tx.run.call_count == 15
+        # 3. One prune (BY/ON/DERIVED_FROM/Genre-IS/Style-IS) that drops associations the
+        #    record's new version no longer asserts
+        # 4. Artist relationships
+        # 5. Label relationships
+        # 6. Master relationship
+        # 7-8. Genre nodes, then genre relationships
+        # 9-10. Style nodes, then style relationships
+        # 11. Genre-style connections
+        # 12. The ISSUED_ON prune, which runs for every release (gm-…-sq6.2). This record
+        #     carries no media, so no Medium MERGE follows it.
+        # 13. The CREDITED_ON prune, which also runs for every release, so a credit
+        #     Discogs removed stops counting.
+        assert mock_tx.run.call_count == 13
         mock_message.ack.assert_called_once()
 
     @pytest.mark.asyncio
@@ -2020,12 +2022,12 @@ class TestReleaseTransactionLogic:
         # 2. Create release node
         # 3. Person CREDITED_ON relationships
         # 4. Person SAME_AS relationships (for Bob Ludwig who has artist_id)
-        # ...plus the 5 release prune queries, which run even when
-        # the record asserts no artists/labels/master/genres/styles — that is exactly the
-        # "every association was removed" case, and the ISSUED_ON prune, which runs on the
-        # same terms (gm-…-sq6.2). No media on this record means no Medium MERGE.
+        # ...plus the one release prune query, which runs even when the record asserts
+        # no artists/labels/master/genres/styles — that is exactly the "every association
+        # was removed" case, and the ISSUED_ON prune, which runs on the same terms
+        # (gm-…-sq6.2). No media on this record means no Medium MERGE.
         # ...plus the CREDITED_ON prune, ahead of the credit MERGE.
-        assert mock_tx.run.call_count == 11
+        assert mock_tx.run.call_count == 7
         mock_message.ack.assert_called_once()
 
         # Verify credits cypher was called with correct data
@@ -3297,11 +3299,11 @@ class TestNonBatchStaleEdgePruning:
 
         assert await process_release(mock_tx, record) is True
 
-        assert self._prunes(mock_tx, "IS", "Genre")[0]["keep"] == ["Jazz"]
-        assert self._prunes(mock_tx, "IS", "Style")[0]["keep"] == ["Bebop"]
-        assert self._prunes(mock_tx, "BY", "Artist")[0]["keep"] == ["A1"]
-        assert self._prunes(mock_tx, "ON", "Label")[0]["keep"] == ["L1"]
-        assert self._prunes(mock_tx, "DERIVED_FROM", "Master")[0]["keep"] == ["M1"]
+        # The release prune is one statement over all five managed edge types, with a keep-list per type.
+        (prune,) = [call.kwargs for call in mock_tx.run.call_args_list if call.args[0] == PRUNE_RELEASE_EDGES_CYPHER]
+        assert prune["records"] == [
+            {"key": "release-1", "artists": ["A1"], "labels": ["L1"], "masters": ["M1"], "genres": ["Jazz"], "styles": ["Bebop"]}
+        ]
 
     @pytest.mark.asyncio
     async def test_master_prunes_dropped_associations(self) -> None:
@@ -3321,9 +3323,9 @@ class TestNonBatchStaleEdgePruning:
 
         assert await process_master(mock_tx, record) is True
 
-        assert self._prunes(mock_tx, "IS", "Genre")[0]["keep"] == ["Jazz"]
+        assert self._prunes(mock_tx, "IS", "Genre")[0]["records"] == [{"key": "master-1", "keep": ["Jazz"]}]
         # Every style was dropped — the empty keep-list is what removes those edges.
-        assert self._prunes(mock_tx, "IS", "Style")[0]["keep"] == []
+        assert self._prunes(mock_tx, "IS", "Style")[0]["records"] == [{"key": "master-1", "keep": []}]
 
     @pytest.mark.asyncio
     async def test_unchanged_record_is_not_pruned(self) -> None:
@@ -3469,6 +3471,7 @@ class TestMainBatchProcessorFlushError:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = False
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()
@@ -3595,6 +3598,7 @@ class TestMainNeo4jCloseError:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = False
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()
@@ -3721,6 +3725,7 @@ class TestMainAmqpConnectionNone:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = False
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()
@@ -4323,6 +4328,7 @@ class TestMainAmqpRetryExhausted:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = False
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()
@@ -5303,6 +5309,7 @@ class TestMainBuildsTheBatchConfig:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = True
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()

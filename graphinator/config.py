@@ -9,6 +9,27 @@ from common.config import _build_amqp_url, _build_neo4j_uri, get_secret
 
 DEFAULT_HEALTH_PORT = 8001
 
+# The tokens common.config's strict flags accept (true/1/yes/on, false/0/no/off), case-insensitive.
+_BATCH_MODE_TRUE = frozenset({"true", "1", "yes", "on"})
+_BATCH_MODE_FALSE = frozenset({"false", "0", "no", "off"})
+
+
+def batch_mode_from_env() -> bool:
+    """Read NEO4J_BATCH_MODE, defaulting to batch mode when unset or blank; reject anything else invalid.
+
+    Accepts the shared boolean tokens true/1/yes/on and false/0/no/off, case-insensitive. Any
+    other value is a typo, and picking a write path for it silently would hide that, so it is
+    a configuration error that stops startup.
+    """
+    raw = (getenv("NEO4J_BATCH_MODE") or "").strip().lower()
+    if not raw:
+        return True
+    if raw in _BATCH_MODE_TRUE:
+        return True
+    if raw in _BATCH_MODE_FALSE:
+        return False
+    raise ValueError(f"Invalid NEO4J_BATCH_MODE {raw!r}: must be one of true/1/yes/on or false/0/no/off")
+
 
 def _health_port_from_env() -> int:
     """Read HEALTH_PORT, defaulting to the role port when unset; reject anything else invalid."""
@@ -33,6 +54,7 @@ class GraphinatorConfig:
     neo4j_username: str
     neo4j_password: str = field(repr=False)
     health_port: int = DEFAULT_HEALTH_PORT
+    batch_mode: bool = True
 
     @classmethod
     def from_env(cls) -> GraphinatorConfig:
@@ -56,4 +78,5 @@ class GraphinatorConfig:
             neo4j_username=cast("str", neo4j_username),
             neo4j_password=cast("str", neo4j_password),
             health_port=_health_port_from_env(),
+            batch_mode=batch_mode_from_env(),
         )
