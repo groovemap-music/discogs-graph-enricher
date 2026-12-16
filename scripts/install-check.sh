@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+sdists=(dist/*.tar.gz)
+if [[ ${#sdists[@]} -ne 1 || ! -f "${sdists[0]}" ]]; then
+  echo "ERROR expected exactly one sdist in dist/" >&2
+  exit 1
+fi
+uv run python scripts/check-sdist-contents.py "${sdists[0]}"
+
 bash scripts/prepare-runtime-wheel.sh
 enricher_tmp="$(mktemp -d)"
 trap 'rm -rf "${enricher_tmp}"' EXIT

@@ -54,6 +54,33 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["graphinator"]
 
+# The sdist ships the tracked source tree and nothing else. Hatchling honours .gitignore but
+# not .git/info/exclude, so without this list a local build packs untracked tool state
+# (.beads, .bh, .claude, .repowise, .100x and similar). install-check compares the built
+# sdist with `git ls-files` (scripts/check-sdist-contents.py).
+[tool.hatch.build.targets.sdist]
+include = [
+    "/.github",
+    "/contracts",
+    "/docs",
+    "/graphinator",
+    "/scripts",
+    "/tests",
+    "/.cz.toml",
+    "/.dockerignore",
+    "/.gitignore",
+    "/.mise.toml",
+    "/AGENTS.md",
+    "/CHANGELOG.md",
+    "/Dockerfile",
+    "/Justfile",
+    "/LICENSE",
+    "/README.md",
+    "/codecov.yml",
+    "/pyproject.toml",
+    "/uv.lock",
+]
+
 [tool.uv]
 exclude-newer = "7 days"
 # Admit only the vetted security-fix release; retain the default cooldown otherwise.
