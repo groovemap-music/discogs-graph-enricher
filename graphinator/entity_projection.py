@@ -10,7 +10,15 @@ Cypher statements, not two copies that drift apart.
 from typing import Any
 
 from graphinator.batch_projection import write_artists, write_labels, write_masters, write_releases
-from graphinator.record_version import DUMP_VERSION_FIELD, Decision, decide, record_dump_version, record_hash, stamp_cypher
+from graphinator.record_version import (
+    DUMP_VERSION_FIELD,
+    STORED_STATE_COLUMNS,
+    Decision,
+    decide,
+    record_dump_version,
+    record_hash,
+    stamp_cypher,
+)
 
 
 async def _gated(tx: Any, label: str, record: dict[str, Any]) -> list[dict[str, Any]]:
@@ -19,16 +27,15 @@ async def _gated(tx: Any, label: str, record: dict[str, Any]) -> list[dict[str, 
     The same decision the batch projector's ``_select_writes`` makes. A copy older than the
     dump version the node was written from is skipped, so a dead-letter replay or a delivery
     held across dumps cannot overwrite newer data; an unchanged, unversioned node is stamped.
+    A node an older projection wrote is re-projected even when its content is unchanged.
     """
-    existing_result = await tx.run(
-        f"MATCH (n:{label} {{id: $id}}) RETURN n.sha256 AS hash, n.{DUMP_VERSION_FIELD} AS version",
-        id=record["id"],
-    )
+    existing_result = await tx.run(f"MATCH (n:{label} {{id: $id}}) RETURN {STORED_STATE_COLUMNS}", id=record["id"])
     existing = await existing_result.single()
     stored_hash = existing["hash"] if existing else None
     stored_version = existing.get("version") if existing else None
+    stored_projection = existing.get("projection") if existing else None
     version = record_dump_version(record)
-    decision = decide(stored_hash, stored_version, record_hash(record), version)
+    decision = decide(stored_hash, stored_version, record_hash(record), version, stored_projection=stored_projection)
     if decision is Decision.STAMP:
         await tx.run(stamp_cypher(label), rows=[{"id": record["id"], DUMP_VERSION_FIELD: version}])
     if decision is not Decision.WRITE:

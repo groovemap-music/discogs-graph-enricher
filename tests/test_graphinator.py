@@ -23,6 +23,7 @@ from graphinator.graphinator import (
     on_master_message,
     on_release_message,
 )
+from graphinator.record_version import PROJECTION_VERSION
 
 
 async def _await_post_import_maintenance() -> bool | None:
@@ -142,7 +143,7 @@ class TestOnArtistMessage:
 
         async def mock_tx_func(func: Any) -> Any:
             # Return existing artist with same hash
-            mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_artist_data["sha256"]})
+            mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_artist_data["sha256"], "projection": PROJECTION_VERSION})
             return await func(mock_tx)
 
         mock_session.execute_write.side_effect = mock_tx_func
@@ -1550,7 +1551,7 @@ class TestLabelTransactionLogic:
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
         # Return existing hash that matches
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_label_data["sha256"]})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_label_data["sha256"], "projection": PROJECTION_VERSION})
 
         # When execute_write is called, execute the transaction function
         async def execute_tx(tx_func: Any) -> Any:
@@ -1706,7 +1707,7 @@ class TestMasterTransactionLogic:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_master_data["sha256"]})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_master_data["sha256"], "projection": PROJECTION_VERSION})
 
         async def execute_tx(tx_func: Any) -> Any:
             return await tx_func(mock_tx)
@@ -1827,7 +1828,7 @@ class TestReleaseTransactionLogic:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_release_data["sha256"]})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_release_data["sha256"], "projection": PROJECTION_VERSION})
 
         async def execute_tx(tx_func: Any) -> Any:
             return await tx_func(mock_tx)
@@ -3284,7 +3285,7 @@ class TestNonBatchStaleEdgePruning:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "oldhash"})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "oldhash", "projection": PROJECTION_VERSION})
 
         record = {
             "id": "release-1",
@@ -3311,7 +3312,7 @@ class TestNonBatchStaleEdgePruning:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "oldhash"})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "oldhash", "projection": PROJECTION_VERSION})
 
         record = {
             "id": "master-1",
@@ -3335,7 +3336,7 @@ class TestNonBatchStaleEdgePruning:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "samehash"})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "samehash", "projection": PROJECTION_VERSION})
 
         assert await process_release(mock_tx, {"id": "r1", "sha256": "samehash", "genres": ["Rock"]}) is False
         assert not [c for c in mock_tx.run.call_args_list if "DELETE rel" in c.args[0]]
@@ -4974,7 +4975,7 @@ class TestTelemetry:
         async def mock_tx_func(func: Any) -> Any:
             mock_tx = MagicMock()
             mock_tx.run = AsyncMock()
-            mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_artist_data["sha256"]})
+            mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_artist_data["sha256"], "projection": PROJECTION_VERSION})
             return await func(mock_tx)
 
         mock_session.execute_write.side_effect = mock_tx_func

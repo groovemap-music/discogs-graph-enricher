@@ -16,6 +16,7 @@ from graphinator.batch_processor import (
     Neo4jBatchProcessor,
     PendingMessage,
 )
+from graphinator.record_version import PROJECTION_VERSION
 
 
 def create_async_session_mock() -> tuple[MagicMock, AsyncMock]:
@@ -479,7 +480,7 @@ class TestProcessArtistsBatch:
         mock_driver, mock_session = create_async_session_mock()
 
         # Mock hash check to return matching hashes
-        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1"}])
+        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1", "projection": PROJECTION_VERSION}])
         mock_session.run = AsyncMock(return_value=mock_result)
 
         processor = Neo4jBatchProcessor(mock_driver)
@@ -812,7 +813,7 @@ class TestStaleEdgePruning:
     @staticmethod
     def _tracking_session() -> tuple[Any, Any, list[tuple[str, dict[str, Any]]]]:
         mock_driver, mock_session = create_async_session_mock()
-        mock_session.run = AsyncMock(return_value=create_async_result_mock([{"id": "1", "hash": "oldhash"}]))
+        mock_session.run = AsyncMock(return_value=create_async_result_mock([{"id": "1", "hash": "oldhash", "projection": PROJECTION_VERSION}]))
 
         executed: list[tuple[str, dict[str, Any]]] = []
 
@@ -1206,7 +1207,7 @@ class TestBatchTransactionLogic:
         """When all artists already have matching hashes, returns early without writing (acking is done by _flush_queue)."""
         mock_driver, mock_session = create_async_session_mock()
 
-        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1"}])
+        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1", "projection": PROJECTION_VERSION}])
         mock_session.run = AsyncMock(return_value=mock_result)
 
         processor = Neo4jBatchProcessor(mock_driver)
@@ -1228,7 +1229,7 @@ class TestBatchTransactionLogic:
         mock_driver, mock_session = create_async_session_mock()
 
         # Return hash that matches the message hash
-        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1"}])
+        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1", "projection": PROJECTION_VERSION}])
         mock_session.run = AsyncMock(return_value=mock_result)
 
         processor = Neo4jBatchProcessor(mock_driver)
@@ -1293,7 +1294,7 @@ class TestBatchTransactionLogic:
         """Test early return when all masters already have matching hashes — acking is done by _flush_queue."""
         mock_driver, mock_session = create_async_session_mock()
 
-        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1"}])
+        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1", "projection": PROJECTION_VERSION}])
         mock_session.run = AsyncMock(return_value=mock_result)
 
         processor = Neo4jBatchProcessor(mock_driver)
@@ -1360,7 +1361,7 @@ class TestBatchTransactionLogic:
         """Test early return when all releases already have matching hashes — acking is done by _flush_queue."""
         mock_driver, mock_session = create_async_session_mock()
 
-        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1"}])
+        mock_result = create_async_result_mock([{"id": "1", "hash": "hash1", "projection": PROJECTION_VERSION}])
         mock_session.run = AsyncMock(return_value=mock_result)
 
         processor = Neo4jBatchProcessor(mock_driver)

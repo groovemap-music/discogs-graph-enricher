@@ -22,6 +22,7 @@ from graphinator.company_projection import (
     company_identity,
 )
 from graphinator.graphinator import process_release
+from graphinator.record_version import PROJECTION_VERSION
 
 
 # --- events ------------------------------------------------------------------------
@@ -103,7 +104,7 @@ class RecordingTx:
     async def run(self, cypher: str, **params: Any) -> Any:
         self.calls.append(RecordedCall(cypher, params))
         result = MagicMock()
-        result.single = AsyncMock(return_value={"hash": self._existing_hash} if self._existing_hash else None)
+        result.single = AsyncMock(return_value={"hash": self._existing_hash, "projection": PROJECTION_VERSION} if self._existing_hash else None)
         return result
 
     def matching(self, needle: str) -> list[RecordedCall]:
