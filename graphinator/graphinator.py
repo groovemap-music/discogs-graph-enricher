@@ -170,6 +170,12 @@ idle_mode = False
 # Driver will be initialized in main
 graph: AsyncResilientNeo4jDriver | None = None
 
+# Startup readiness, read by /health. main() sets each flag only once that backend has answered:
+# Neo4j a query, RabbitMQ the consumer registrations. Building the driver proves nothing, so health
+# reports "starting" until both are set, never "healthy" while startup is still retrying.
+neo4j_verified = False
+rabbitmq_verified = False
+
 # Batch processor (optional, enabled via BATCH_MODE env var)
 batch_processor: Neo4jBatchProcessor | None = None
 BATCH_MODE = os.environ.get("NEO4J_BATCH_MODE", "true").lower() == "true"
@@ -200,6 +206,48 @@ shutdown_requested = False
 shutdown_signum: int | None = None
 
 
+def neo4j_backoff_types() -> list[str]:
+    """Entity types the batch engine holds in transient Neo4j backoff (empty in per-message mode)."""
+    processor = batch_processor
+    if processor is None:
+        return []
+    return processor.types_in_transient_backoff()
+
+
+def neo4j_health() -> str:
+    """Neo4j as health sees it: unverified until startup's query answers, backoff while writes fail transiently.
+
+    Batch mode holds failed writes and retries them, so its backoff is the outage signal. Per-message
+    mode requeues each failed record behind ``outage_backoff``, which a successful write resets.
+    """
+    if not neo4j_verified:
+        return "unverified"
+    if neo4j_backoff_types() or outage_backoff.consecutive_failures > 0:
+        return "backoff"
+    return "ok"
+
+
+def rabbitmq_health() -> str:
+    """RabbitMQ as health sees it: unverified, connected, down, or closed.
+
+    ``closed`` is the deliberate idle state, where every type is done and its consumer cancelled and
+    the connection closed; a failed reconnect from there sets ``consumer_recovery_requested``. ``down``
+    is a connection that should be up and is not: aio-pika's robust connection keeps ``is_closed``
+    False while it reconnects, so its ``connected`` event is the signal that the broker is gone.
+    """
+    if not rabbitmq_verified:
+        return "unverified"
+    connection = active_connection
+    if connection is None:
+        return "closed"
+    if getattr(connection, "is_closed", False) is True:
+        return "down"
+    connected = getattr(connection, "connected", None)
+    if isinstance(connected, asyncio.Event) and not connected.is_set():
+        return "down"
+    return "connected"
+
+
 def get_health_data() -> dict[str, Any]:
     """Get current health data for monitoring."""
     # Determine current task based on active consumers and recent activity
@@ -225,25 +273,29 @@ def get_health_data() -> dict[str, Any]:
     if is_stuck:
         active_task = "STUCK - consumers died, awaiting recovery"
 
+    neo4j_state = neo4j_health()
+    rabbitmq_state = rabbitmq_health()
+
     # Determine health status:
-    # - "starting" if graph driver not yet initialized (startup in progress)
-    # - "unhealthy" if graph was initialized but is now None (connection lost)
-    # - "unhealthy" if in stuck state (consumers died unexpectedly)
-    # - "healthy" if graph is initialized and ready
-    if graph is None:
-        # Check if we're still in startup (no consumers registered yet)
-        if len(consumer_tags) == 0 and all(c == 0 for c in message_counts.values()):
-            status = "starting"
-            active_task = "Initializing Neo4j connection"
-        else:
-            status = "unhealthy"
-    elif is_stuck or consumer_recovery_requested:
+    # - "starting" until main() has verified Neo4j and then RabbitMQ
+    # - "unhealthy" while Neo4j writes are in transient backoff or the broker connection is down
+    # - "unhealthy" if in stuck state (consumers died unexpectedly) or consumer recovery is pending
+    # - "healthy" otherwise
+    if not neo4j_verified:
+        status = "starting"
+        active_task = "Verifying Neo4j connection"
+    elif not rabbitmq_verified:
+        status = "starting"
+        active_task = "Connecting to RabbitMQ"
+    elif is_stuck or consumer_recovery_requested or neo4j_state == "backoff" or rabbitmq_state == "down":
         status = "unhealthy"
     else:
         status = "healthy"
 
     return {
         "status": status,
+        "dependencies": {"neo4j": neo4j_state, "rabbitmq": rabbitmq_state},
+        "neo4j_backoff": neo4j_backoff_types(),
         "service": SERVICE_NAME,
         "current_task": active_task,
         "progress": current_progress,
@@ -2494,6 +2546,7 @@ async def progress_reporter() -> None:
 
 async def main() -> None:
     global config, graph, queues, rabbitmq_manager, active_connection, active_channel, connection_check_task, batch_processor
+    global neo4j_verified, rabbitmq_verified
 
     # Set up signal handlers for graceful shutdown
     signal.signal(signal.SIGINT, signal_handler)
@@ -2540,6 +2593,7 @@ async def main() -> None:
             result = await session.run("RETURN 1 as test")
             await result.single()
             logger.info("✅ Neo4j connectivity verified (async)")
+        neo4j_verified = True
 
         # Initialize batch processor if enabled
         if BATCH_MODE:
@@ -2668,6 +2722,8 @@ async def main() -> None:
         for data_type, handler in HANDLERS.items():
             consumer_tags[data_type] = await queues[data_type].consume(handler, consumer_tag=f"{SERVICE_NAME}-{data_type}")
             gm_telemetry.record_consumer_started()
+        # The broker accepted every consumer: with Neo4j already verified, health may now say healthy.
+        rabbitmq_verified = True
 
         logger.info(
             f"🚀 GrooveMap {SERVICE_NAME} started! Connected to AMQP broker ({len(DATA_TYPES)} fanout exchanges). "

@@ -270,6 +270,9 @@ def reset_global_state() -> Iterator[None]:
     def reset() -> None:
         g.shutdown_requested = False
         g.graph = None
+        g.neo4j_verified = False
+        g.rabbitmq_verified = False
+        g.outage_backoff.reset()
         g.config = None
         g.message_counts = {"artists": 0, "labels": 0, "masters": 0, "releases": 0}
         g.last_message_time = {"artists": 0.0, "labels": 0.0, "masters": 0.0, "releases": 0.0}

@@ -609,6 +609,8 @@ class TestGetHealthData:
         current_time = time.time()
         with (
             patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
             patch("graphinator.graphinator.current_progress", 0.75),
             patch(
                 "graphinator.graphinator.message_counts",
@@ -640,7 +642,7 @@ class TestGetHealthData:
             assert result["message_counts"]["artists"] == 100
 
     def test_health_data_starting_status(self) -> None:
-        """Test health data shows 'starting' during initialization (no graph, no consumers, no messages)."""
+        """Health says 'starting' before main() has verified Neo4j, with nothing consumed yet."""
         with (
             patch("graphinator.graphinator.graph", None),
             patch("graphinator.graphinator.consumer_tags", {}),
@@ -655,24 +657,7 @@ class TestGetHealthData:
 
             assert result["status"] == "starting"
             assert result["service"] == "discogs-graph-enricher"
-            assert result["current_task"] == "Initializing Neo4j connection"
-
-    def test_health_data_unhealthy_when_graph_lost(self) -> None:
-        """Test health data shows 'unhealthy' when graph connection lost after processing started."""
-        with (
-            patch("graphinator.graphinator.graph", None),
-            patch("graphinator.graphinator.consumer_tags", {"artists": "consumer-1"}),
-            patch(
-                "graphinator.graphinator.message_counts",
-                {"artists": 100, "labels": 0, "masters": 0, "releases": 0},
-            ),
-        ):
-            from graphinator.graphinator import get_health_data
-
-            result = get_health_data()
-
-            assert result["status"] == "unhealthy"
-            assert result["service"] == "discogs-graph-enricher"
+            assert result["current_task"] == "Verifying Neo4j connection"
 
     def test_idle_status_with_active_consumers(self) -> None:
         """Test health data shows idle status when consumers active but no recent messages."""
@@ -681,6 +666,8 @@ class TestGetHealthData:
         current_time = time.time()
         with (
             patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
             patch("graphinator.graphinator.current_progress", 0.0),
             patch(
                 "graphinator.graphinator.message_counts",
@@ -714,6 +701,8 @@ class TestGetHealthData:
         current_time = time.time()
         with (
             patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
             patch("graphinator.graphinator.current_progress", 0.0),
             patch(
                 "graphinator.graphinator.message_counts",
@@ -2769,7 +2758,11 @@ class TestGetHealthDataStuckState:
 
         from graphinator.graphinator import get_health_data
 
-        with patch("graphinator.graphinator.graph", MagicMock()):
+        with (
+            patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
+        ):
             result = get_health_data()
 
         assert result["status"] == "unhealthy"
@@ -2786,9 +2779,12 @@ class TestGetHealthDataStuckState:
 
         from graphinator.graphinator import get_health_data
 
-        # With graph None and is_stuck True, status goes to unhealthy via the graph-is-None path
-        # but with graph not None, is_stuck causes both active_task and status = "unhealthy"
-        with patch("graphinator.graphinator.graph", MagicMock()):
+        # With startup verified, is_stuck sets both active_task and status = "unhealthy"
+        with (
+            patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
+        ):
             result = get_health_data()
 
         assert result["current_task"] == "STUCK - consumers died, awaiting recovery"
