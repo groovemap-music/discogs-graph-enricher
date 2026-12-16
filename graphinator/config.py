@@ -1,6 +1,7 @@
 """Configuration for the GrooveMap discogs-graph-enricher service."""
 
 from dataclasses import dataclass, field
+from math import isfinite
 from os import getenv
 from typing import cast
 
@@ -45,6 +46,75 @@ def _health_port_from_env() -> int:
     return port
 
 
+# Numeric settings the service reads, with their defaults and smallest accepted value. The module
+# constants in graphinator.py read the same variables; from_env checks them all at startup so a typo
+# stops the service with one line naming the setting, instead of a traceback or a wrong blame.
+_INT_SETTINGS: dict[str, tuple[int, int]] = {
+    "STARTUP_DELAY": (5, 0),
+    "CONSUMER_CANCEL_DELAY": (300, 0),
+    "QUEUE_CHECK_INTERVAL": (3600, 0),
+    "MARKER_CHECK_INTERVAL": (5, 0),
+    "STUCK_CHECK_INTERVAL": (30, 0),
+    "STARTUP_IDLE_TIMEOUT": (30, 0),
+    "IDLE_LOG_INTERVAL": (300, 0),
+    "NEO4J_BATCH_SIZE": (100, 1),
+    "NEO4J_BATCH_MAX_REQUEUES": (-1, 0),
+}
+_FLOAT_SETTINGS = ("NEO4J_BATCH_FLUSH_INTERVAL", "NEO4J_BATCH_MAX_HOLD_S", "NEO4J_BATCH_MAX_WRITE_S")
+
+
+def int_setting(name: str, default: int, minimum: int = 0) -> int:
+    """Read an integer setting; reject a value that is not a whole number at or above ``minimum``."""
+    raw = getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise ValueError(f"Invalid {name} {raw!r}: must be a whole number of at least {minimum}") from None
+    if value < minimum:
+        raise ValueError(f"Invalid {name} {raw!r}: must be a whole number of at least {minimum}")
+    return value
+
+
+def float_setting(name: str, default: float) -> float:
+    """Read a number-of-seconds setting; reject text, NaN, infinity and negatives."""
+    raw = getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        raise ValueError(f"Invalid {name} {raw!r}: must be a number of seconds, 0 or more") from None
+    if not isfinite(value) or value < 0:
+        raise ValueError(f"Invalid {name} {raw!r}: must be a number of seconds, 0 or more")
+    return value
+
+
+def int_setting_or_default(name: str, default: int) -> int:
+    """Import-time read for module constants: a bad value keeps the default here, because main() rejects it."""
+    try:
+        return int_setting(name, default)
+    except ValueError:
+        return default
+
+
+def float_setting_or_default(name: str, default: float) -> float:
+    """Import-time counterpart of ``float_setting``; main() rejects the bad value at startup."""
+    try:
+        return float_setting(name, default)
+    except ValueError:
+        return default
+
+
+def validate_numeric_settings() -> None:
+    """Raise ValueError naming the first numeric setting that does not parse."""
+    for name, (default, minimum) in _INT_SETTINGS.items():
+        int_setting(name, default, minimum)
+    for name in _FLOAT_SETTINGS:
+        float_setting(name, 0.0)
+
+
 @dataclass(frozen=True)
 class GraphinatorConfig:
     """Configuration for the Discogs graph enricher."""
@@ -72,6 +142,7 @@ class GraphinatorConfig:
         ]
         if missing_vars:
             raise ValueError(f"Missing required environment variables: {', '.join(missing_vars)}")
+        validate_numeric_settings()
         return cls(
             amqp_connection=_build_amqp_url(),
             neo4j_host=_build_neo4j_uri(),

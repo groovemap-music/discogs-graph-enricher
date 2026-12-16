@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 import contextvars
-import os
 import re
 import signal
 import sys
@@ -35,7 +34,7 @@ from graphinator import telemetry as gm_telemetry
 from graphinator.batch_processor import DEFAULT_MAX_HOLD_S, DEFAULT_MAX_PENDING, PENDING_PER_PREFETCH, BatchConfig, Neo4jBatchProcessor
 from graphinator.batch_processor import DEFAULT_MAX_REQUEUES as BATCH_DEFAULT_MAX_REQUEUES
 from graphinator.batch_projection import has_usable_id
-from graphinator.config import GraphinatorConfig
+from graphinator.config import GraphinatorConfig, float_setting_or_default, int_setting, int_setting_or_default
 from graphinator.entity_projection import (
     process_artist,
     process_label,
@@ -146,26 +145,26 @@ current_progress = 0.0
 consumer_tags: dict[str, str] = {}  # {"artists": "consumer-tag-123", ...}
 consumer_cancel_tasks: dict[str, asyncio.Task[None]] = {}  # {"artists": asyncio.Task, ...}
 queues: dict[str, Any] = {}  # {"artists": queue_object, ...}
-CONSUMER_CANCEL_DELAY = int(os.environ.get("CONSUMER_CANCEL_DELAY", "300"))  # Default 5 minutes
+CONSUMER_CANCEL_DELAY = int_setting_or_default("CONSUMER_CANCEL_DELAY", 300)  # Default 5 minutes
 CONSUMER_CANCEL_TIMEOUT = 5.0  # Bound broker confirmation and teardown within the shutdown grace period.
 consumer_recovery_requested = False
 
 # Periodic queue checking settings
-QUEUE_CHECK_INTERVAL = int(
-    os.environ.get("QUEUE_CHECK_INTERVAL", "3600")
+QUEUE_CHECK_INTERVAL = int_setting_or_default(
+    "QUEUE_CHECK_INTERVAL", 3600
 )  # Default 1 hour - how often to check for new messages when connection is closed
 
 # How often to look for an extraction_complete parked on a type whose consumer was already cancelled.
 # A passive declare is one cheap RPC, and a parked marker is then visible as NO CONSUMER for at most
 # this long instead of up to QUEUE_CHECK_INTERVAL.
-MARKER_CHECK_INTERVAL = int(os.environ.get("MARKER_CHECK_INTERVAL", "5"))
+MARKER_CHECK_INTERVAL = int_setting_or_default("MARKER_CHECK_INTERVAL", 5)
 
 # Interval for checking stuck state (consumers died unexpectedly)
-STUCK_CHECK_INTERVAL = int(os.environ.get("STUCK_CHECK_INTERVAL", "30"))  # Default 30 seconds - how often to check for stuck state
+STUCK_CHECK_INTERVAL = int_setting_or_default("STUCK_CHECK_INTERVAL", 30)  # Default 30 seconds - how often to check for stuck state
 
 # Idle mode settings - reduce log noise when no messages arrive after startup
-STARTUP_IDLE_TIMEOUT = int(os.environ.get("STARTUP_IDLE_TIMEOUT", "30"))  # Seconds after startup with no messages before entering idle mode
-IDLE_LOG_INTERVAL = int(os.environ.get("IDLE_LOG_INTERVAL", "300"))  # 5 min between idle status logs
+STARTUP_IDLE_TIMEOUT = int_setting_or_default("STARTUP_IDLE_TIMEOUT", 30)  # Seconds after startup with no messages before entering idle mode
+IDLE_LOG_INTERVAL = int_setting_or_default("IDLE_LOG_INTERVAL", 300)  # 5 min between idle status logs
 
 # Idle mode state
 idle_mode = False
@@ -184,15 +183,15 @@ batch_processor: Neo4jBatchProcessor | None = None
 # Which write path deliveries take. main() sets it from GraphinatorConfig.batch_mode, which parses
 # NEO4J_BATCH_MODE strictly and refuses to start on a value it does not recognise; batch mode is the default.
 BATCH_MODE = True
-BATCH_SIZE = int(os.environ.get("NEO4J_BATCH_SIZE", "100"))
-BATCH_FLUSH_INTERVAL = float(os.environ.get("NEO4J_BATCH_FLUSH_INTERVAL", "5.0"))
+BATCH_SIZE = int_setting_or_default("NEO4J_BATCH_SIZE", 100)
+BATCH_FLUSH_INTERVAL = float_setting_or_default("NEO4J_BATCH_FLUSH_INTERVAL", 5.0)
 # Held-delivery bound: deliveries waiting out Neo4j backoff longer than this go back to RabbitMQ with
 # requeue=True. BatchConfig rejects values that could reach the broker consumer_timeout (lux: 30 minutes).
-BATCH_MAX_HOLD_S = float(os.environ.get("NEO4J_BATCH_MAX_HOLD_S", str(DEFAULT_MAX_HOLD_S)))
+BATCH_MAX_HOLD_S = float_setting_or_default("NEO4J_BATCH_MAX_HOLD_S", DEFAULT_MAX_HOLD_S)
 # Times a held delivery may go back to RabbitMQ before it is dead-lettered instead.
-BATCH_MAX_REQUEUES = int(os.environ.get("NEO4J_BATCH_MAX_REQUEUES", str(BATCH_DEFAULT_MAX_REQUEUES)))
+BATCH_MAX_REQUEUES = int_setting_or_default("NEO4J_BATCH_MAX_REQUEUES", BATCH_DEFAULT_MAX_REQUEUES)
 # Longest one Neo4j write may run before the engine cancels it and treats it as a transient failure.
-BATCH_MAX_WRITE_S = float(os.environ.get("NEO4J_BATCH_MAX_WRITE_S", str(DEFAULT_MAX_WRITE_S)))
+BATCH_MAX_WRITE_S = float_setting_or_default("NEO4J_BATCH_MAX_WRITE_S", DEFAULT_MAX_WRITE_S)
 
 
 def channel_prefetch() -> int:
@@ -2638,12 +2637,6 @@ async def main() -> None:
     start_event_loop_monitor()
     logger.info("🚀 Starting GrooveMap discogs-graph-enricher service")
 
-    # Add startup delay for dependent services
-    startup_delay = int(os.environ.get("STARTUP_DELAY", "5"))
-    if startup_delay > 0:
-        logger.info(f"⏳ Waiting {startup_delay} seconds for dependent services to start...")
-        await asyncio.sleep(startup_delay)
-
     # Initialize configuration (before the health server, which binds config.health_port)
     try:
         config = GraphinatorConfig.from_env()
@@ -2651,6 +2644,31 @@ async def main() -> None:
         logger.error("❌ Configuration error", error=str(e))
         raise StartupError("configuration error") from e
     BATCH_MODE = config.batch_mode
+
+    # Add startup delay for dependent services (from_env already rejected a malformed STARTUP_DELAY)
+    startup_delay = int_setting("STARTUP_DELAY", 5)
+    if startup_delay > 0:
+        logger.info(f"⏳ Waiting {startup_delay} seconds for dependent services to start...")
+        await asyncio.sleep(startup_delay)
+
+    # Build the batch settings before touching Neo4j: a bound BatchConfig rejects is a configuration
+    # error, not a connectivity one, and must not be reported as "Failed to connect to Neo4j".
+    batch_config: BatchConfig | None = None
+    if BATCH_MODE:
+        try:
+            batch_config = BatchConfig(
+                batch_size=BATCH_SIZE,
+                flush_interval=BATCH_FLUSH_INTERVAL,
+                max_hold_s=BATCH_MAX_HOLD_S,
+                max_requeues=BATCH_MAX_REQUEUES,
+                max_write_s=BATCH_MAX_WRITE_S,
+                # Capacity for four times the prefetch, so a delivery waits on Neo4j and not on a free slot.
+                max_pending=max(DEFAULT_MAX_PENDING, PENDING_PER_PREFETCH * channel_prefetch()),
+                prefetch_count=channel_prefetch(),
+            )
+        except ValueError as e:
+            logger.error("❌ Configuration error", error=str(e))
+            raise StartupError("configuration error") from e
 
     # Start health server
     health_server = HealthServer(config.health_port, get_health_data)
@@ -2678,17 +2696,7 @@ async def main() -> None:
         neo4j_verified = True
 
         # Initialize batch processor if enabled
-        if BATCH_MODE:
-            batch_config = BatchConfig(
-                batch_size=BATCH_SIZE,
-                flush_interval=BATCH_FLUSH_INTERVAL,
-                max_hold_s=BATCH_MAX_HOLD_S,
-                max_requeues=BATCH_MAX_REQUEUES,
-                max_write_s=BATCH_MAX_WRITE_S,
-                # Capacity for four times the prefetch, so a delivery waits on Neo4j and not on a free slot.
-                max_pending=max(DEFAULT_MAX_PENDING, PENDING_PER_PREFETCH * channel_prefetch()),
-                prefetch_count=channel_prefetch(),
-            )
+        if batch_config is not None:
             batch_processor = Neo4jBatchProcessor(graph, batch_config)
             logger.info(
                 "🚀 Batch processing enabled",
