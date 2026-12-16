@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import contextvars
 import os
+import re
 import signal
 import sys
 import time
@@ -1392,7 +1393,14 @@ async def _run_post_import_maintenance_attempts(version: str | None, failure: st
                 # that is a deferral, not a per-step failure.
                 logger.error(
                     "❌ Batch queues did not drain — deferring every maintenance step rather than sweeping while writers are still active",
-                    skipped_steps=["stub_cleanup", "sentinel_master_cleanup", "genre_style_label_stats", "artist_stats", "person_credit_counts"],
+                    skipped_steps=[
+                        "stub_cleanup",
+                        "sentinel_master_cleanup",
+                        "removed_record_marking",
+                        "genre_style_label_stats",
+                        "artist_stats",
+                        "person_credit_counts",
+                    ],
                 )
                 failed_steps.append("batch_queue_drain")
             elif graph is not None:
@@ -1408,6 +1416,8 @@ async def _run_post_import_maintenance_attempts(version: str | None, failure: st
                     # Drops the fake (:Master {id: "0"}) a graph loaded before the sentinel
                     # fix may still carry. Idempotent, a no-op on a graph built since.
                     ("sentinel_master_cleanup", cleanup_sentinel_master),
+                    # Marks (never deletes) the records this complete dump no longer contains.
+                    ("removed_record_marking", mark_removed_records),
                     # Aggregate stats on Genre/Style/Label nodes, over a graph that is no
                     # longer being written.
                     ("genre_style_label_stats", compute_genre_style_stats),
@@ -2073,6 +2083,69 @@ async def cleanup_all_stub_nodes() -> bool:
             await asyncio.sleep(MAINTENANCE_SETTLE_SECONDS)
         if not await cleanup_stub_nodes(data_type):
             ok = False
+    return ok
+
+
+_DUMP_VERSION_PATTERN = re.compile(r"\d{8}")
+
+
+async def mark_removed_records() -> bool:
+    """Mark records a COMPLETE dump no longer contains. Deletes nothing.
+
+    Runs only inside the post-import maintenance of a version whose four extraction_complete
+    signals all arrived and whose queues drained, so a partial or failed dump never reaches
+    it. Every record the consumer sees is stamped ``last_seen_dump`` (including those the
+    hash gate skips), so a written node whose last sighting is older than this dump was
+    absent from it: it gets ``removed_from_discogs = true`` and ``removed_in_dump``. A
+    record that returns in a later dump has the mark cleared when it is delivered.
+
+    Skipped, returning True, when the run has no usable ``YYYYMMDD`` version, or when an
+    entity type has no record stamped with this version at all (the producer does not stamp
+    ``dump_version``, or the dump was empty): marking then would flag the whole graph.
+
+    Returns:
+        True if every label was handled, False if a query failed (retried with the pass).
+    """
+    version = _maintenance_version.get()
+    if graph is None:
+        return True
+    if version is None or not _DUMP_VERSION_PATTERN.fullmatch(version):
+        logger.info("⏭️ Not marking removed records: the dump has no YYYYMMDD version", version=version)
+        return True
+
+    ok = True
+    for label in ("Artist", "Label", "Master", "Release"):
+        try:
+            async with graph.session(database="neo4j") as session:
+                result = await session.run(f"MATCH (n:{label} {{last_seen_dump: $version}}) RETURN count(n) > 0 AS seen", version=version)
+                row = await result.single()
+            if not row or not row["seen"]:
+                logger.warning("⚠️ Not marking removed records: no record was stamped with this dump version", label=label, version=version)
+                continue
+        except Exception as e:
+            logger.error("❌ Could not check removed-record marking", label=label, error=str(e))
+            ok = False
+            continue
+
+        def _build(batch_size: int | None, label: str = label) -> str:
+            return f"""
+    MATCH (n:{label})
+    WHERE n.sha256 IS NOT NULL
+      AND coalesce(n.last_seen_dump, n.dump_version) < '{version}'
+      AND n.removed_from_discogs IS NULL
+    CALL {{
+        WITH n
+        SET n.removed_from_discogs = true, n.removed_in_dump = '{version}'
+    }} IN TRANSACTIONS OF {batch_size} ROWS
+    """
+
+        summary = await _run_maintenance_query(_build, f"Removed {label} marking", batch_size=STUB_CLEANUP_BATCH_SIZE, label=label)
+        if summary is None:
+            ok = False
+            continue
+        marked = summary.counters.properties_set // 2
+        if marked:
+            logger.info(f"🏷️ Marked {marked} {label} nodes Discogs removed", label=label, marked=marked, version=version)
     return ok
 
 

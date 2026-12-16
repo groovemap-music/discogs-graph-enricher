@@ -154,26 +154,26 @@ See the [performance guide](../docs/performance-guide.md) for detailed tuning gu
 
 1. **Artist** - Musical artists
 
-   - Properties: id, name, resource_url, releases_url, sha256, dump_version, projection_version, release_count\*, label_count\*, primary_genre\*
+   - Properties: id, name, resource_url, releases_url, sha256, dump_version, last_seen_dump, removed_from_discogs, removed_in_dump, projection_version, release_count\*, label_count\*, primary_genre\*
    - Relationships: MEMBER_OF (to band), ALIAS_OF (to primary)
    - \*Pre-computed by `compute_artist_stats()` (see [Pre-Computed Node Properties](#-pre-computed-node-properties))
 
 1. **Label** - Record labels
 
-   - Properties: id, name, sha256, dump_version, projection_version, release_count\*, artist_count\*, genre_count\*
+   - Properties: id, name, sha256, dump_version, last_seen_dump, removed_from_discogs, removed_in_dump, projection_version, release_count\*, artist_count\*, genre_count\*
    - Relationships: SUBLABEL_OF (to parent label), HAS_STYLE\* (to Style)
    - \*Pre-computed by `compute_genre_style_stats()` (see [Pre-Computed Node Properties](#-pre-computed-node-properties))
 
 1. **Release** - Album/single releases
 
-   - Properties: id, title, year, country, media_families, formats†, sha256, dump_version, projection_version
+   - Properties: id, title, year, country, media_families, formats†, sha256, dump_version, last_seen_dump, removed_from_discogs, removed_in_dump, projection_version
    - Relationships: BY (to Artist), ON (to Label), DERIVED_FROM (to Master), IS (to Genre/Style), ISSUED_ON (to Medium), CREDITED_TO (to Company)
    - `country` is the release's country as Discogs states it ([ADR 0011][adr-0011]), backed by a range index. See [Company credits and release country](../docs/company-credits.md)
    - †`formats` is the deprecated raw Discogs format names, retained for one minor version; `media_families` is the canonical replacement ([ADR 0007][adr-0007]). See [Database schema: the media graph model](../docs/database-schema.md) for the full deprecation note.
 
 1. **Master** - Master recordings
 
-   - Properties: id, title, year, sha256, dump_version, projection_version
+   - Properties: id, title, year, sha256, dump_version, last_seen_dump, removed_from_discogs, removed_in_dump, projection_version
    - Relationships: BY (to Artist), IS (to Genre/Style)
 
 1. **Genre** - Musical genres
@@ -364,7 +364,7 @@ After all queues have been consumed, the graphinator performs cleanup and enrich
 1. **Artist Stats** — Runs `compute_artist_stats()` to pre-compute each Artist's counts and primary genre (see below)
 1. **Person Credit Counts** — Runs `compute_person_credit_counts()` to recount every Person's credits (see below)
 
-> **Removed records are kept.** None of these steps removes an Artist, Label, Master, or Release that a newer dump no longer contains. The hash skip writes nothing for an unchanged record, so no "last seen" mark exists to sweep by. Merged and deleted Discogs records stay in the graph and in every statistic until the graph is rebuilt from a fresh dump.
+> **Removed records are marked, never deleted.** Every delivered record, hash-skipped or not, is stamped `last_seen_dump`. The `removed_record_marking` maintenance step then sets `removed_from_discogs = true` and `removed_in_dump` on written Artist, Label, Master and Release nodes last seen in an older dump. It runs only once a dump is complete (all four `extraction_complete` signals and drained queues), skips a type none of whose records carry this dump's version, and a record that reappears is unmarked on delivery. Statistics still count marked nodes. Readers should filter `removed_from_discogs`; that is a follow-up for readers, not done here.
 
 ### 📊 Pre-Computed Node Properties
 

@@ -12,11 +12,11 @@ ROOT = Path(__file__).parent.parent
 
 def test_root_readme_states_removed_records_are_kept() -> None:
     text = (ROOT / "README.md").read_text()
-    assert "Records Discogs removes are not removed here" in text
-    assert "rebuild" in text
+    assert "Records Discogs removes are marked, not deleted" in text
+    assert "removed_from_discogs" in text
 
 
 def test_service_readme_states_removed_records_are_kept() -> None:
     text = (ROOT / "graphinator" / "README.md").read_text()
-    assert "Removed records are kept" in text
-    assert "until the graph is rebuilt" in text
+    assert "Removed records are marked, never deleted" in text
+    assert "removed_from_discogs" in text

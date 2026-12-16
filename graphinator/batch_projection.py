@@ -48,6 +48,8 @@ from graphinator.record_version import (
     latest_per_id,
     record_dump_version,
     record_hash,
+    seen_cypher,
+    seen_rows,
     stamp_cypher,
 )
 from graphinator.reference_name import reference_name
@@ -859,14 +861,16 @@ class Neo4jBatchProjector:
             return True
         return False
 
-    async def _select_writes(self, session: Any, label: str, records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    async def _select_writes(
+        self, session: Any, label: str, records: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         """Pick the copies that may write the graph, and the unchanged nodes to stamp.
 
         Keeps one copy per id (the newest version, then the last delivered), then
         compares each against the hash, dump version and projection version the
         graph holds. A copy older than the stored version is skipped and
         acknowledged: a newer one already wrote the node. A node an older
-        projection wrote is re-projected even when its content is unchanged. Returns ``(to_write, to_stamp)``; each record to
+        projection wrote is re-projected even when its content is unchanged. Returns ``(to_write, to_stamp, seen)``, where ``seen`` is every kept versioned record, skipped or not; each record to
         write carries its normalized ``dump_version``.
         """
         kept, superseded = latest_per_id(records, lambda record: record)
@@ -904,7 +908,13 @@ class Neo4jBatchProjector:
                 reprojected=reprojected,
                 projection_version=PROJECTION_VERSION,
             )
-        return to_write, to_stamp
+        return to_write, to_stamp, seen_rows(kept)
+
+    @staticmethod
+    async def _mark_seen(tx: Any, label: str, rows: list[dict[str, Any]]) -> None:
+        """Record the dump every delivered record came from, including the ones the gate skipped."""
+        if rows:
+            await tx.run(seen_cypher(label), rows=rows)
 
     @staticmethod
     async def _stamp_versions(tx: Any, label: str, rows: list[dict[str, Any]]) -> None:
@@ -931,15 +941,16 @@ class Neo4jBatchProjector:
 
         # Single session for both hash check and write to avoid TOCTOU race
         async with self.driver.session(database="neo4j") as session:
-            artists_to_process, to_stamp = await self._select_writes(session, "Artist", all_artists)
+            artists_to_process, to_stamp, seen = await self._select_writes(session, "Artist", all_artists)
 
-            if not artists_to_process and not to_stamp:
+            if not artists_to_process and not to_stamp and not seen:
                 self.logger.debug("🔄 All artists in batch already up to date")
                 return nack_indices
 
             async def batch_write(tx: Any) -> None:
                 await self._stamp_versions(tx, "Artist", to_stamp)
                 await write_artists(tx, artists_to_process)
+                await self._mark_seen(tx, "Artist", seen)
 
             await session.execute_write(batch_write)
         return nack_indices
@@ -963,15 +974,16 @@ class Neo4jBatchProjector:
 
         # Single session for both hash check and write to avoid TOCTOU race
         async with self.driver.session(database="neo4j") as session:
-            labels_to_process, to_stamp = await self._select_writes(session, "Label", all_labels)
+            labels_to_process, to_stamp, seen = await self._select_writes(session, "Label", all_labels)
 
-            if not labels_to_process and not to_stamp:
+            if not labels_to_process and not to_stamp and not seen:
                 self.logger.debug("🔄 All labels in batch already up to date")
                 return nack_indices
 
             async def batch_write(tx: Any) -> None:
                 await self._stamp_versions(tx, "Label", to_stamp)
                 await write_labels(tx, labels_to_process)
+                await self._mark_seen(tx, "Label", seen)
 
             await session.execute_write(batch_write)
         return nack_indices
@@ -995,15 +1007,16 @@ class Neo4jBatchProjector:
 
         # Single session for both hash check and write to avoid TOCTOU race
         async with self.driver.session(database="neo4j") as session:
-            masters_to_process, to_stamp = await self._select_writes(session, "Master", all_masters)
+            masters_to_process, to_stamp, seen = await self._select_writes(session, "Master", all_masters)
 
-            if not masters_to_process and not to_stamp:
+            if not masters_to_process and not to_stamp and not seen:
                 self.logger.debug("🔄 All masters in batch already up to date")
                 return nack_indices
 
             async def batch_write(tx: Any) -> None:
                 await self._stamp_versions(tx, "Master", to_stamp)
                 await write_masters(tx, masters_to_process)
+                await self._mark_seen(tx, "Master", seen)
 
             await session.execute_write(batch_write)
         return nack_indices
@@ -1027,15 +1040,16 @@ class Neo4jBatchProjector:
 
         # Single session for both hash check and write to avoid TOCTOU race
         async with self.driver.session(database="neo4j") as session:
-            releases_to_process, to_stamp = await self._select_writes(session, "Release", all_releases)
+            releases_to_process, to_stamp, seen = await self._select_writes(session, "Release", all_releases)
 
-            if not releases_to_process and not to_stamp:
+            if not releases_to_process and not to_stamp and not seen:
                 self.logger.debug("🔄 All releases in batch already up to date")
                 return nack_indices
 
             async def batch_write(tx: Any) -> None:
                 await self._stamp_versions(tx, "Release", to_stamp)
                 await write_releases(tx, releases_to_process)
+                await self._mark_seen(tx, "Release", seen)
 
             await session.execute_write(batch_write)
         return nack_indices
