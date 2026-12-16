@@ -236,3 +236,41 @@ def test_no_renovate_or_legacy_claude_workflow_exists() -> None:
     repository_paths = [path.relative_to(ROOT).as_posix().lower() for path in ROOT.rglob("*") if path.is_file()]
     assert not any("renovate" in path for path in repository_paths)
     assert not any(path.startswith(".github/workflows/claude") for path in repository_paths)
+
+
+def _repositories_the_build_fetches() -> set[str]:
+    """Every groovemap-music repository a build, check, image, or CI run reads from."""
+    sources = [ROOT / "pyproject.toml", ROOT / "uv.lock", ROOT / "Justfile", *sorted((ROOT / "scripts").glob("*"))]
+    fetched: set[str] = set()
+    for source in sources:
+        if source.is_file():
+            fetched.update(re.findall(r"https://github\.com/groovemap-music/([\w.-]+?)\.git", source.read_text()))
+    for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        fetched.update(re.findall(r"uses: groovemap-music/([\w.-]+)/", workflow.read_text()))
+    return fetched
+
+
+def test_readme_states_only_the_dependency_access_the_build_needs() -> None:
+    fetched = _repositories_the_build_fetches()
+    assert fetched == {"python-libraries", "automation"}
+
+    workflows = "\n".join(path.read_text() for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")))
+    ci_reads_private_dependencies = re.search(r"requires-private-library:\s*true", workflows) is not None
+    assert not ci_reads_private_dependencies
+    assert "PRIVATE_LIBRARY_PRIVATE_KEY" not in workflows
+
+    readme = (ROOT / "README.md").read_text()
+    paragraphs = [" ".join(block.split()) for block in readme.split("\n\n")]
+    access = [paragraph for paragraph in paragraphs if "GitHub App" in paragraph]
+    assert len(access) == 1
+    statement = access[0]
+
+    # The build reads only public repositories, so the README must say so for each one and
+    # must not present the GitHub App token rule as something a local build or install needs.
+    assert "is public" in statement
+    for repository in fetched:
+        assert f"`groovemap-music/{repository}`" in statement
+    assert "need no GitHub credentials" in statement
+    assert "applies to CI only" in statement
+    assert not re.search(r"dependency access uses .*GitHub App", statement, re.IGNORECASE)
+    assert "not accepted" not in statement

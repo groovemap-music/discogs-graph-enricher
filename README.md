@@ -189,8 +189,12 @@ and its data on exit. CI invokes this explicit integration tier on pull requests
 deployment checks remain separate. See the
 [service reference](graphinator/README.md) for configuration and the graph data model.
 
-Cross-repository dependency access uses a narrowly installed GitHub App and a short-lived
-token; personal access tokens are not accepted.
+Every repository the build fetches is public: `groovemap-music/python-libraries` (the
+`groovemap-runtime` dependency) and `groovemap-music/automation` (the pinned CI workflows
+and publication-hygiene script). Installing, building, and checking this service need no
+GitHub credentials, and CI passes none for dependencies. The token rule applies to CI only:
+if CI ever has to read a private cross-repository dependency, it authenticates with a
+narrowly installed GitHub App and a short-lived token, never a personal access token.
 
 ## Contracts
 
