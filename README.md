@@ -23,12 +23,22 @@ mise install          # pinned Python, uv, just, gitleaks
 just setup            # install locked dependencies
 just check            # full local gate; needs no RabbitMQ or Neo4j
 
-# Run the consumer against a reachable RabbitMQ and Neo4j
+# Initialize Neo4j once with the pinned database-schema (see below), then run the consumer
+# against a reachable RabbitMQ and that Neo4j
 RABBITMQ_HOST=localhost NEO4J_HOST=localhost \
   NEO4J_USERNAME=neo4j NEO4J_PASSWORD=groovemap \
   uv run discogs-graph-enricher
 curl http://localhost:8001/health
 ```
+
+The service does not create Neo4j schema. Before the first start, run the
+[`database-schema`](https://github.com/groovemap-music/database-schema) initializer (its
+`database-schema` command) against the same Neo4j. At startup the service checks that the key
+uniqueness constraints its `MERGE`s rely on exist (`Artist`, `Label`, `Master`, `Release`, `Medium`,
+`Company` on `id`; `Genre`, `Style`, `MediaFamily`, `Person` on `name`) and exits with
+`Neo4j schema incomplete: missing ...` naming any that do not. Without them, concurrent flushes could create
+duplicate nodes. The pinned list is in
+[`contracts/neo4j-schema/v1/constraints.json`](contracts/neo4j-schema/v1/constraints.json).
 
 `NEO4J_HOST`, `NEO4J_USERNAME`, and `NEO4J_PASSWORD` are required. RabbitMQ defaults to
 host `rabbitmq`, port `5672`, user `groovemap`, and password `groovemap`; override the
