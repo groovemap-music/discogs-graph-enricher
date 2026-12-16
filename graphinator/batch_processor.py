@@ -321,6 +321,9 @@ class Neo4jBatchProcessor:
         self.processed_counts = self._observer.processed_counts
         self.batch_counts = self._observer.batch_counts
         self.last_flush = self._observer.last_flush
+        # Writes in flight per type. The engine takes a batch off its queue for the write, so its
+        # pending count reads 0 while a retry waits on an unreachable Neo4j.
+        self._writing = dict.fromkeys(DATA_TYPES, 0)
 
     def _apply_batch_size_override(self) -> None:
         value = os.environ.get("NEO4J_BATCH_SIZE")
@@ -415,7 +418,11 @@ class Neo4jBatchProcessor:
             processor = processors[key]
         except KeyError:
             raise ValueError(f"unsupported Discogs graph batch key: {key}") from None
-        rejected = await processor(messages)
+        self._writing[key] += 1
+        try:
+            rejected = await processor(messages)
+        finally:
+            self._writing[key] -= 1
         return [
             BatchItemResult(Settlement.REJECT, "failed") if index in rejected else BatchItemResult(Settlement.ACK, "processed")
             for index in range(len(messages))
@@ -429,6 +436,21 @@ class Neo4jBatchProcessor:
 
     def shutdown(self) -> None:
         self._engine.shutdown()
+
+    def types_in_transient_backoff(self) -> list[str]:
+        """Entity types whose last Neo4j write failed transiently and that still hold work to write.
+
+        The engine clears a key's transient count only on its next successful write, so a key
+        whose held records all left (dead-lettered, or returned and not yet back) keeps its count
+        with nothing left to retry. Holding work is the condition, so an outage that has passed
+        cannot leave health red with nothing waiting on Neo4j. A retry write in flight holds work
+        too: the engine has taken its batch off the queue, and the write can wait out a whole
+        reconnect cycle against a Neo4j that is still down.
+        """
+        snapshot = self._engine.snapshot()
+        attempts = snapshot["transient_attempts"]  # type: ignore[index]
+        pending = snapshot["pending"]  # type: ignore[index]
+        return [key for key in DATA_TYPES if attempts[key] > 0 and (pending[key] > 0 or self._writing[key] > 0)]
 
     def get_stats(self) -> dict[str, Any]:
         snapshot = self._engine.snapshot()

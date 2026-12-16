@@ -102,8 +102,25 @@ capped by broker policy and drop their oldest messages first, so act on them soo
 
 Health is exposed at `http://localhost:8001/health` (the role port; `HEALTH_PORT` overrides it) and reports starting, healthy, or
 unhealthy state plus active consumers, completed entity types, message counts, and the
-current task. Telemetry is pushed using OTLP/HTTP-protobuf. This service exposes no
-Prometheus `/metrics` route.
+current task. Only `healthy` answers HTTP 200; `starting` and `unhealthy` answer 503.
+
+- `starting` lasts until Neo4j has answered the startup query and RabbitMQ has accepted all
+  four consumers. A service whose startup is still retrying either backend is never `healthy`;
+  if the retries run out, the process exits non-zero.
+- `unhealthy` means one of: the batch engine holds records in transient Neo4j backoff (in
+  per-message mode, a record was requeued behind the outage backoff and no write has succeeded
+  since); the broker connection is down, including while aio-pika reconnects it; consumers died
+  with work left; or consumer recovery is pending.
+- `dependencies` names each backend's state: `neo4j` is `unverified`, `ok`, or `backoff`, and
+  `rabbitmq` is `unverified`, `connected`, `down`, or `closed`. `closed` is the deliberate idle
+  state after every type has finished and the connection was shut on purpose; it stays
+  `healthy`. `neo4j_backoff` lists the entity types the batch engine is holding in backoff.
+- A type counts as in backoff only while it still holds records, queued or in a retry write.
+  Once its held records have all left (written, dead-lettered, or returned to RabbitMQ),
+  nothing is waiting on Neo4j, and health follows the next write.
+
+Telemetry is pushed using OTLP/HTTP-protobuf. This service exposes no Prometheus `/metrics`
+route.
 
 During an outage, watch RabbitMQ queue and dead-letter depth, the health response,
 structured logs (`/logs/discogs-graph-enricher.log` in the container, or the path in

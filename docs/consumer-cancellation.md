@@ -92,8 +92,10 @@ completion signal or an operator-initiated rerun must perform it again.
 ## Operations and tests
 
 Health is available at `http://localhost:8001/health` (the role port; `HEALTH_PORT` overrides it). Its `active_consumers`,
-`completed_files`, `awaiting_extraction_complete`, `message_counts`, and `current_task` fields describe the local
-process; there is no Prometheus scrape route.
+`completed_files`, `awaiting_extraction_complete`, `message_counts`, `current_task`, and `dependencies` fields describe the local
+process; there is no Prometheus scrape route. A connection closed on purpose once every type is idle reads as
+`dependencies.rabbitmq: closed` and stays healthy; see [database resilience](database-resilience.md#operations)
+for what turns health `starting` or `unhealthy`.
 
 ```bash
 uv run pytest tests/test_file_completion.py tests/test_shutdown_delivery_churn.py \
