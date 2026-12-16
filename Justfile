@@ -72,6 +72,11 @@ test:
 test-integration:
     bash scripts/test-integration.sh
 
+# Runs the service against throwaway local Neo4j and RabbitMQ (pinned images, loopback only, removed on exit),
+# publishes the contract fixture events and prints the resulting graph. Needs Docker.
+demo:
+    bash scripts/demo.sh
+
 coverage: test
 
 build:

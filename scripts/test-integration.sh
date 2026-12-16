@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=scripts/pinned-images.sh
+source "$(dirname "${BASH_SOURCE[0]}")/pinned-images.sh"
+
 container="${NEO4J_INTEGRATION_CONTAINER:-groovemap-discogs-graph-integration-$$}"
-image="${NEO4J_INTEGRATION_IMAGE:-neo4j:2026-community@sha256:dbc377fb9cd8fe8dabc19d3041b197d5ca0ef8bae514cea175b8df265e5b7a76}"
+image="${NEO4J_INTEGRATION_IMAGE:-$NEO4J_PINNED_IMAGE}"
 password="${NEO4J_INTEGRATION_PASSWORD:-integration-test-password}"
 rabbitmq="${container}-rabbitmq"
-rabbitmq_image="${RABBITMQ_INTEGRATION_IMAGE:-rabbitmq:4-management@sha256:c200fd496482cda18c412be4e6f244830e1e75949b8cf5f0e887cea9ea456109}"
+rabbitmq_image="${RABBITMQ_INTEGRATION_IMAGE:-$RABBITMQ_PINNED_IMAGE}"
 
 cleanup() {
     docker rm --force --volumes "${container}" "${rabbitmq}" >/dev/null 2>&1 || true
