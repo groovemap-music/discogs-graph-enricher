@@ -19,6 +19,7 @@ from graphinator.batch_processor import Neo4jBatchProcessor, PendingMessage
 from graphinator.batch_projection import Neo4jBatchProjector
 from graphinator.entity_projection import process_artist, process_label, process_master, process_release
 from graphinator.record_version import (
+    PROJECTION_VERSION,
     Decision,
     InvalidDumpVersionError,
     decide,
@@ -72,10 +73,25 @@ class RecordingTx:
         return [row for query, parameters in self.calls if fragment in query for row in parameters[key]]
 
 
-class FakeGraph:
-    """A driver whose reads answer from ``stored`` and whose writes are recorded."""
+Stored = tuple[str | None, str | None] | tuple[str | None, str | None, Any]
 
-    def __init__(self, stored: dict[str, tuple[str | None, str | None]] | None = None) -> None:
+
+def stored_row(stored: Stored | None) -> dict[str, Any]:
+    """The gate's columns for a stored node; a node is current unless told otherwise."""
+    if stored is None:
+        return {"hash": None, "version": None, "projection": None}
+    hash_, version, *rest = stored
+    return {"hash": hash_, "version": version, "projection": rest[0] if rest else PROJECTION_VERSION}
+
+
+class FakeGraph:
+    """A driver whose reads answer from ``stored`` and whose writes are recorded.
+
+    ``stored`` maps an id to ``(hash, dump_version)`` for a node the current projection
+    wrote, or ``(hash, dump_version, projection_version)``.
+    """
+
+    def __init__(self, stored: dict[str, Stored] | None = None) -> None:
         self.stored = stored or {}
         self.tx = RecordingTx()
 
@@ -86,12 +102,8 @@ class FakeGraph:
 
     async def run(self, query: str, **parameters: Any) -> _Rows:
         assert "sha256 AS hash" in query
-        return _Rows(
-            [
-                {"id": i, "hash": self.stored.get(str(i), (None, None))[0], "version": self.stored.get(str(i), (None, None))[1]}
-                for i in parameters["ids"]
-            ]
-        )
+        assert "projection_version AS projection" in query
+        return _Rows([{"id": i, **stored_row(self.stored.get(str(i)))} for i in parameters["ids"]])
 
     async def execute_write(self, work: Callable[[RecordingTx], Awaitable[Any]]) -> Any:
         return await work(self.tx)
@@ -266,14 +278,15 @@ class _SingleResult:
 class SingleRecordTx(RecordingTx):
     """A transaction whose first statement, the hash read, returns the stored node."""
 
-    def __init__(self, stored: tuple[str, str | None] | None) -> None:
+    def __init__(self, stored: Stored | None) -> None:
         super().__init__()
         self.stored = stored
 
     async def run(self, query: str, **parameters: Any) -> Any:  # type: ignore[override]
         self.calls.append((query, parameters))
         if "sha256 AS hash" in query:
-            return _SingleResult(None if self.stored is None else {"hash": self.stored[0], "version": self.stored[1]})
+            assert "projection_version AS projection" in query
+            return _SingleResult(None if self.stored is None else stored_row(self.stored))
         return _SingleResult(None)
 
 
@@ -335,7 +348,107 @@ class TestDecide:
         ],
     )
     def test_decision(self, stored: tuple[str | None, str | None], incoming: tuple[str, str | None], expected: Decision) -> None:
-        assert decide(*stored, *incoming) is expected
+        assert decide(*stored, *incoming, stored_projection=PROJECTION_VERSION) is expected
+
+
+class TestProjectionVersion:
+    """F9: a projection fix must reach records whose content did not change.
+
+    The hash covers the content only, so a node written by an older projection (before
+    a fix to the edges or properties it writes) matched every later copy of the same
+    record and was never written again. The stored projection version is part of the
+    gate: a node an older projection wrote counts as changed.
+    """
+
+    OLDER = PROJECTION_VERSION - 1
+
+    @pytest.mark.parametrize(
+        ("stored", "incoming", "expected"),
+        [
+            # Written before the field existed, or by an older projection: re-project.
+            (("h", NEW, None), ("h", NEW), Decision.WRITE),
+            (("h", NEW, OLDER), ("h", NEW), Decision.WRITE),
+            (("h", OLD, None), ("h", NEW), Decision.WRITE),
+            (("h", None, None), ("h", None), Decision.WRITE),
+            # A legacy node is re-projected (which stamps its version), not only stamped.
+            (("h", None, None), ("h", NEW), Decision.WRITE),
+            # Written by this projection, or a newer one after a rollback: unchanged.
+            (("h", NEW, PROJECTION_VERSION), ("h", NEW), Decision.SKIP),
+            (("h", NEW, PROJECTION_VERSION + 1), ("h", NEW), Decision.SKIP),
+            (("h", None, PROJECTION_VERSION), ("h", NEW), Decision.STAMP),
+            # A projection version that is not a number is not a current one.
+            (("h", NEW, "1"), ("h", NEW), Decision.WRITE),
+            (("h", NEW, True), ("h", NEW), Decision.WRITE),
+            # The dump-version rules come first: an older or unversioned copy still
+            # cannot rewrite a node a newer versioned copy wrote.
+            (("h", NEW, None), ("h", OLD), Decision.SKIP),
+            (("h", NEW, None), ("h", None), Decision.SKIP),
+            # A stub carries no hash and is always written.
+            ((None, None, None), ("h", NEW), Decision.WRITE),
+        ],
+    )
+    def test_decision(self, stored: tuple[str | None, str | None, Any], incoming: tuple[str, str | None], expected: Decision) -> None:
+        stored_hash, stored_version, stored_projection = stored
+        assert decide(stored_hash, stored_version, *incoming, stored_projection=stored_projection) is expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored_projection", [None, OLDER])
+    @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
+    async def test_the_batch_path_reprojects_an_unchanged_record_an_older_projection_wrote(self, data_type: str, stored_projection: Any) -> None:
+        graph = FakeGraph({"7": ("h", NEW, stored_projection)})
+
+        assert await project(graph, data_type, record(data_type, "7", "h", NEW, genres=["Jazz"])) == [Settlement.ACK]
+
+        [written] = graph.tx.rows(NODE_WRITES[data_type], NODE_ROWS[data_type])
+        assert (written["id"], written["sha256"]) == ("7", "h")
+        [(query, parameters)] = [(q, p) for q, p in graph.tx.calls if NODE_WRITES[data_type] in q]
+        assert "projection_version = $projection_version" in query
+        assert parameters["projection_version"] == PROJECTION_VERSION
+        # The whole projection runs again, prunes included, so a fix to the edges reaches it.
+        assert any("DELETE rel" in q for q, _ in graph.tx.calls)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
+    async def test_the_batch_path_skips_an_unchanged_record_this_projection_wrote(self, data_type: str) -> None:
+        graph = FakeGraph({"7": ("h", NEW, PROJECTION_VERSION)})
+
+        assert await project(graph, data_type, record(data_type, "7", "h", NEW)) == [Settlement.ACK]
+        assert graph.tx.calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
+    async def test_every_batch_node_write_records_the_projection_version(self, data_type: str) -> None:
+        graph = FakeGraph()
+
+        await project(graph, data_type, record(data_type, "7", "h", NEW))
+
+        [(query, parameters)] = [(q, p) for q, p in graph.tx.calls if NODE_WRITES[data_type] in q]
+        assert "projection_version = $projection_version" in query
+        assert parameters["projection_version"] == PROJECTION_VERSION
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored_projection", [None, OLDER])
+    @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
+    async def test_the_single_record_path_reprojects_an_unchanged_record_an_older_projection_wrote(
+        self, data_type: str, stored_projection: Any
+    ) -> None:
+        tx = SingleRecordTx(("h", NEW, stored_projection))
+
+        assert await SINGLE[data_type](tx, record(data_type, "7", "h", NEW)) is True
+        query, parameters = tx.calls[1]
+        assert NODE_WRITES[data_type] in query
+        assert "projection_version = $projection_version" in query
+        assert parameters["projection_version"] == PROJECTION_VERSION
+        [written] = parameters[NODE_ROWS[data_type]]
+        assert (written["id"], written["sha256"]) == ("7", "h")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
+    async def test_the_single_record_path_skips_an_unchanged_record_this_projection_wrote(self, data_type: str) -> None:
+        tx = SingleRecordTx(("h", NEW, PROJECTION_VERSION))
+
+        assert await SINGLE[data_type](tx, record(data_type, "7", "h", NEW)) is False
+        assert len(tx.calls) == 1
 
 
 class TestRecordDumpVersion:

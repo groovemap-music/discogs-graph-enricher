@@ -154,26 +154,26 @@ See the [performance guide](../docs/performance-guide.md) for detailed tuning gu
 
 1. **Artist** - Musical artists
 
-   - Properties: id, name, resource_url, releases_url, sha256, dump_version, release_count\*, label_count\*, primary_genre\*
+   - Properties: id, name, resource_url, releases_url, sha256, dump_version, projection_version, release_count\*, label_count\*, primary_genre\*
    - Relationships: MEMBER_OF (to band), ALIAS_OF (to primary)
    - \*Pre-computed by `compute_artist_stats()` (see [Pre-Computed Node Properties](#-pre-computed-node-properties))
 
 1. **Label** - Record labels
 
-   - Properties: id, name, sha256, dump_version, release_count\*, artist_count\*, genre_count\*
+   - Properties: id, name, sha256, dump_version, projection_version, release_count\*, artist_count\*, genre_count\*
    - Relationships: SUBLABEL_OF (to parent label), HAS_STYLE\* (to Style)
    - \*Pre-computed by `compute_genre_style_stats()` (see [Pre-Computed Node Properties](#-pre-computed-node-properties))
 
 1. **Release** - Album/single releases
 
-   - Properties: id, title, year, country, media_families, formats†, sha256, dump_version
+   - Properties: id, title, year, country, media_families, formats†, sha256, dump_version, projection_version
    - Relationships: BY (to Artist), ON (to Label), DERIVED_FROM (to Master), IS (to Genre/Style), ISSUED_ON (to Medium), CREDITED_TO (to Company)
    - `country` is the release's country as Discogs states it ([ADR 0011][adr-0011]), backed by a range index. See [Company credits and release country](../docs/company-credits.md)
    - †`formats` is the deprecated raw Discogs format names, retained for one minor version; `media_families` is the canonical replacement ([ADR 0007][adr-0007]). See [Database schema: the media graph model](../docs/database-schema.md) for the full deprecation note.
 
 1. **Master** - Master recordings
 
-   - Properties: id, title, year, sha256, dump_version
+   - Properties: id, title, year, sha256, dump_version, projection_version
    - Relationships: BY (to Artist), IS (to Genre/Style)
 
 1. **Genre** - Musical genres
@@ -340,6 +340,18 @@ DATA_TYPES = ["artists", "labels", "masters", "releases"]
   dead-lettered.
 - Within one batch, only one copy per id is written: the newest version, then the last
   delivered. Writing both would set the node from one copy and keep the edges of both.
+- `projection_version` (the `PROJECTION_VERSION` in `graphinator/record_version.py` of
+  the code that wrote the node) stored on each node. The hash covers the record's
+  content, not the projection, so without it a fix to what the projection writes (an
+  edge it now prunes, a stub name it now sets) never reached a record Discogs had not
+  edited since. A node written by an older projection, or before the field existed,
+  counts as changed: the next delivery of the record re-projects it even when its
+  `sha256` is unchanged. The dump-version rules above still come first.
+- **Raise `PROJECTION_VERSION` in any change that alters the nodes, properties or edges
+  written for unchanged content.** The next import then re-projects every record once
+  (the write cost of a full load, logged as "Re-projecting unchanged records an older
+  projection wrote"), and later imports skip unchanged records again. The first import
+  after version 1 shipped re-projects every node written before it.
 
 ### 🧹 Post-Extraction Cleanup
 

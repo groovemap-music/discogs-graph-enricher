@@ -13,9 +13,12 @@ The projection (batch and single-record paths) now sets the name when it creates
 
 ## Backfill for graphs loaded before this change
 
-Stubs created earlier have `name = null`, and a re-import does not repair them (the release
-hash gate skips unchanged releases). The names are in the release data, so the backfill reads
-them from an NDJSON file, one `{"kind": "Label"|"Artist", "id": "...", "name": "..."}` per
+Stubs created earlier have `name = null`. A re-import by code with `PROJECTION_VERSION` 1 or later
+repairs them: a release written before the projection version existed counts as changed, so
+the next delivery of it re-projects the release and fills its stubs' names, even though its
+`sha256` is unchanged (see [deduplication and ordering](../graphinator/README.md#deduplication-and-ordering)).
+The backfill below repairs them without waiting for a re-import. The names are in the release
+data, so the backfill reads them from an NDJSON file, one `{"kind": "Label"|"Artist", "id": "...", "name": "..."}` per
 distinct entity, exported from the `releases` table in Postgres (`data` is the release JSON,
 e.g. `labels = [{"id": "11358", "name": "RCA Victor", "catno": "104037"}]`):
 

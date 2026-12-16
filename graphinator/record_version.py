@@ -19,6 +19,16 @@ event to carry ``sha256`` as a string. A record without one cannot be compared: 
 missing incoming hash equals the missing stored hash of a node that is not in the
 graph, so the record would read as "already up to date" and be acknowledged without
 a write. Such a record is invalid input and is dead-lettered before it is gated.
+
+The hash covers the record's content, not the code that projected it. When a fix
+changes what the projection writes for the same content (an edge it now prunes, a
+property it now sets, a stub name it now fills), the hash gate would keep every
+unchanged record as the old code wrote it, until Discogs happened to edit it. So each
+node also stores ``projection_version``, the :data:`PROJECTION_VERSION` of the code
+that wrote it, and a node written by an older projection (or before the field
+existed) counts as changed: the next delivery of the record re-projects it even when
+its sha256 is unchanged. The dump-version rules still apply first, so an older or
+unversioned copy cannot re-project a node a newer versioned copy wrote.
 """
 
 from __future__ import annotations
@@ -34,6 +44,26 @@ if TYPE_CHECKING:
 
 DUMP_VERSION_FIELD = "dump_version"
 HASH_FIELD = "sha256"
+PROJECTION_VERSION_FIELD = "projection_version"
+
+STORED_STATE_COLUMNS = f"n.{HASH_FIELD} AS hash, n.{DUMP_VERSION_FIELD} AS version, n.{PROJECTION_VERSION_FIELD} AS projection"
+"""What the gate reads from a node ``n``: its hash, dump version and projection version."""
+
+PROJECTION_VERSION = 1
+"""The version of what the projection writes for a given record content.
+
+Raise it in any change that alters the nodes, properties or edges written for a
+record whose sha256 does not change, so the next import re-projects every record
+written by older code instead of skipping it as unchanged. Nodes stored before the
+field existed carry none and are re-projected by the first import after it shipped.
+
+Versions:
+
+1. The first projection that records its version. Every node written before it is
+   re-projected once, which brings the projection fixes that shipped before it (for
+   example the artist and label edge prunes) to records whose content has not
+   changed since they were written.
+"""
 
 _DUMP_VERSION = re.compile(r"[0-9]{8}")
 
@@ -95,19 +125,41 @@ class Decision(Enum):
     """Leave the graph alone: the copy is unchanged, or older than what the graph holds."""
 
 
-def decide(stored_hash: str | None, stored_version: str | None, incoming_hash: str, incoming_version: str | None) -> Decision:
+def projection_outdated(stored_hash: str | None, stored_projection: Any) -> bool:
+    """Whether a node a record wrote was projected by older code than this.
+
+    Stubs (no ``sha256``) are always written, so only a written node can be outdated.
+    A projection version newer than this code's (after a rollback) counts as current:
+    the older code must not keep rewriting what newer code wrote.
+    """
+    if stored_hash is None:
+        return False
+    return not isinstance(stored_projection, int) or isinstance(stored_projection, bool) or stored_projection < PROJECTION_VERSION
+
+
+def decide(
+    stored_hash: str | None,
+    stored_version: str | None,
+    incoming_hash: str,
+    incoming_version: str | None,
+    *,
+    stored_projection: Any,
+) -> Decision:
     """Decide whether an incoming copy may write over the node the graph holds.
 
     ``stored_*`` are ``None`` for a missing node and for a stub another record
     created by reference. ``incoming_hash`` is never ``None``: a record without one
     is rejected before it reaches the gate (see :func:`record_hash`).
+    ``stored_projection`` is the node's ``projection_version``; a node written by an
+    older projection is re-projected even when its content is unchanged.
     """
+    changed = stored_hash != incoming_hash or projection_outdated(stored_hash, stored_projection)
     if stored_version is not None:
         if incoming_version is None or incoming_version < stored_version:
             return Decision.SKIP
         if incoming_version > stored_version:
-            return Decision.WRITE if stored_hash != incoming_hash else Decision.SKIP
-    if stored_hash != incoming_hash or stored_hash is None:
+            return Decision.WRITE if changed else Decision.SKIP
+    if changed or stored_hash is None:
         return Decision.WRITE
     # Same content as a node written before versions existed: stamp it, so an older
     # copy delivered later can be told apart from it.

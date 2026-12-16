@@ -39,6 +39,8 @@ from graphinator.media_projection import (
 from graphinator.person_credits import PRUNE_CREDITED_ON_CYPHER, credited_on_prune_record, person_credit_rows
 from graphinator.record_version import (
     DUMP_VERSION_FIELD,
+    PROJECTION_VERSION,
+    STORED_STATE_COLUMNS,
     Decision,
     decide,
     has_invalid_dump_version,
@@ -183,10 +185,12 @@ async def write_artists(tx: Any, artists: list[dict[str, Any]]) -> None:
         SET a.name = artist.name,
             a.sha256 = artist.sha256,
             a.dump_version = artist.dump_version,
+            a.projection_version = $projection_version,
             a.resource_url = 'https://api.discogs.com/artists/' + artist.id,
             a.releases_url = 'https://api.discogs.com/artists/' + artist.id + '/releases'
         """,
         artists=artists,
+        projection_version=PROJECTION_VERSION,
     )
 
     # Withdraw what the new versions no longer list, before any merge below.
@@ -281,9 +285,11 @@ async def write_labels(tx: Any, labels: list[dict[str, Any]]) -> None:
         MERGE (l:Label {id: label.id})
         SET l.name = label.name,
             l.sha256 = label.sha256,
-            l.dump_version = label.dump_version
+            l.dump_version = label.dump_version,
+            l.projection_version = $projection_version
         """,
         labels=labels,
+        projection_version=PROJECTION_VERSION,
     )
 
     # Withdraw what the new versions no longer list, before any merge below.
@@ -353,9 +359,11 @@ async def write_masters(tx: Any, masters: list[dict[str, Any]]) -> None:
         SET m.title = master.title,
             m.year = master.year,
             m.sha256 = master.sha256,
-            m.dump_version = master.dump_version
+            m.dump_version = master.dump_version,
+            m.projection_version = $projection_version
         """,
         masters=masters,
+        projection_version=PROJECTION_VERSION,
     )
 
     # Prune managed edges the NEW version of each record no longer asserts.
@@ -562,9 +570,11 @@ async def write_releases(tx: Any, records: list[dict[str, Any]]) -> None:
             r.media_families = release.media_families,
             r.sha256 = release.sha256,
             r.dump_version = release.dump_version,
+            r.projection_version = $projection_version,
             r += release.metadata
         """,
         releases=releases,
+        projection_version=PROJECTION_VERSION,
     )
 
     # Prune managed edges the NEW version of each record no longer asserts.
@@ -853,36 +863,47 @@ class Neo4jBatchProjector:
         """Pick the copies that may write the graph, and the unchanged nodes to stamp.
 
         Keeps one copy per id (the newest version, then the last delivered), then
-        compares each against the hash and dump version the graph holds. A copy
-        older than the stored version is skipped and acknowledged: a newer one
-        already wrote the node. Returns ``(to_write, to_stamp)``; each record to
+        compares each against the hash, dump version and projection version the
+        graph holds. A copy older than the stored version is skipped and
+        acknowledged: a newer one already wrote the node. A node an older
+        projection wrote is re-projected even when its content is unchanged. Returns ``(to_write, to_stamp)``; each record to
         write carries its normalized ``dump_version``.
         """
         kept, superseded = latest_per_id(records, lambda record: record)
         if superseded:
             self.logger.debug("🔄 Dropped superseded copies within a batch", label=label, superseded=len(superseded))
-        stored: dict[str, tuple[str | None, str | None]] = {}
+        stored: dict[str, tuple[str | None, str | None, Any]] = {}
         result = await session.run(
-            f"UNWIND $ids AS id OPTIONAL MATCH (n:{label} {{id: id}}) RETURN id, n.sha256 AS hash, n.{DUMP_VERSION_FIELD} AS version",
+            f"UNWIND $ids AS id OPTIONAL MATCH (n:{label} {{id: id}}) RETURN id, {STORED_STATE_COLUMNS}",
             ids=[record["id"] for record in kept],
         )
         async for row in result:
-            stored[str(row["id"])] = (row["hash"], row.get("version"))
+            stored[str(row["id"])] = (row["hash"], row.get("version"), row.get("projection"))
         to_write: list[dict[str, Any]] = []
         to_stamp: list[dict[str, Any]] = []
         stale = 0
+        reprojected = 0
         for record in kept:
-            stored_hash, stored_version = stored.get(str(record["id"]), (None, None))
+            stored_hash, stored_version, stored_projection = stored.get(str(record["id"]), (None, None, None))
             version = record_dump_version(record)
-            decision = decide(stored_hash, stored_version, record_hash(record), version)
+            decision = decide(stored_hash, stored_version, record_hash(record), version, stored_projection=stored_projection)
             if decision is Decision.WRITE:
                 to_write.append({**record, DUMP_VERSION_FIELD: version})
+                if stored_hash == record_hash(record):
+                    reprojected += 1
             elif decision is Decision.STAMP:
                 to_stamp.append({"id": record["id"], DUMP_VERSION_FIELD: version})
             elif stored_version is not None and (version is None or version < stored_version):
                 stale += 1
         if stale:
             self.logger.info("⏭️ Skipped copies older than the graph's version", label=label, skipped=stale)
+        if reprojected:
+            self.logger.info(
+                "♻️ Re-projecting unchanged records an older projection wrote",
+                label=label,
+                reprojected=reprojected,
+                projection_version=PROJECTION_VERSION,
+            )
         return to_write, to_stamp
 
     @staticmethod
