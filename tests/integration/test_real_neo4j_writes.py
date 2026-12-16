@@ -745,8 +745,7 @@ async def test_sweeps_write_only_properties_that_changed(neo4j_driver: AsyncDriv
 @pytest.mark.asyncio
 async def test_an_over_limit_person_name_cannot_lose_the_release(neo4j_driver: AsyncDriver, monkeypatch: pytest.MonkeyPatch) -> None:
     """With the real unique index on Person.name, a name past its 8,164-byte key limit is bounded, not fatal."""
-    async with neo4j_driver.session(database="neo4j") as session:
-        await session.run("CREATE CONSTRAINT person_name_key IF NOT EXISTS FOR (p:Person) REQUIRE p.name IS UNIQUE")
+    # Person.name's uniqueness constraint comes from the pinned schema (tests/integration/conftest.py).
     fits = "a" * 8000  # the largest name left as received
     ascii_long = "b" * 9000
     wide_long = "€" * 4000  # 12,000 bytes in 4,000 characters
@@ -2098,7 +2097,7 @@ async def write_one(driver: AsyncDriver, path: str, data_type: str, record: dict
         async with driver.session(database="neo4j") as session:
             await session.execute_write(process, record)
         return
-    processor = Neo4jBatchProcessor(driver, BatchConfig(batch_size=1, flush_interval=60))
+    processor = Neo4jBatchProcessor(driver, BatchConfig(batch_size=1, flush_interval=1))
     message = pending(data_type, record)
     await enqueue(processor, message)
     await processor.flush_all()

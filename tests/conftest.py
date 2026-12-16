@@ -246,6 +246,16 @@ def sample_master_data() -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
+def installed_key_constraints(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let main() drive tests against mocked drivers: the startup constraint check needs a real Neo4j.
+
+    ``tests/test_schema_check.py`` exercises the real check, and the integration tier runs it
+    against a real database.
+    """
+    monkeypatch.setattr("graphinator.graphinator.verify_key_constraints", AsyncMock())
+
+
+@pytest.fixture(autouse=True)
 def setup_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Provide non-secret local defaults for configuration tests."""
     values = {

@@ -59,6 +59,7 @@ from graphinator.queue_names import (
     queue_name as catalog_queue_name,
 )
 from graphinator.record_version import has_invalid_dump_version, has_missing_hash
+from graphinator.schema_check import MissingConstraintsError, verify_key_constraints
 
 
 if TYPE_CHECKING:
@@ -2593,6 +2594,10 @@ async def main() -> None:
             result = await session.run("RETURN 1 as test")
             await result.single()
             logger.info("✅ Neo4j connectivity verified (async)")
+        # The MERGE keys need their uniqueness constraints; without them concurrent flushes can
+        # create duplicate nodes. database-schema owns the DDL, so a missing one is a deployment error.
+        await verify_key_constraints(graph)
+        logger.info("✅ Neo4j key constraints verified")
         neo4j_verified = True
 
         # Initialize batch processor if enabled
@@ -2616,6 +2621,9 @@ async def main() -> None:
         else:
             logger.info("📝 Using per-message processing (batch mode disabled)")
 
+    except MissingConstraintsError as e:
+        logger.error("❌ Neo4j schema is not initialized", error=str(e), missing=[name for name, _, _ in e.missing])
+        raise StartupError(f"Neo4j schema incomplete: missing {', '.join(name for name, _, _ in e.missing)}") from e
     except Exception as e:
         logger.error("❌ Failed to connect to Neo4j", error=str(e))
         raise StartupError("Neo4j connection failed") from e

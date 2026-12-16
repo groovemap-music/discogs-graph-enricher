@@ -3,7 +3,14 @@
 The [`database-schema`](https://github.com/groovemap-music/database-schema)
 repository owns Neo4j constraints, indexes, initialization, and migrations.
 `discogs-graph-enricher` relies on that installed schema; it does not create or drop
-schema objects at startup.
+schema objects at startup. It does verify, at startup, that the key uniqueness
+constraints below exist (`SHOW CONSTRAINTS`, matched by label and property) and refuses to
+start with `Neo4j schema incomplete: missing <names>` otherwise, because a `MERGE` on a key with
+no constraint can create duplicate nodes when two flushes race. The checked list
+(`graphinator/schema_check.py`) is pinned to a `database-schema` commit in
+`contracts/neo4j-schema/v1/constraints.json`, and `just check` fails if the two differ. The
+integration tier (`just test-integration`) creates exactly those pinned constraints in its
+disposable Neo4j before any test runs.
 
 ## Writer expectations
 
