@@ -296,8 +296,9 @@ class TestSingleRecordPath:
 
         assert await SINGLE[data_type](tx, record(data_type, "7", "h-new", NEW)) is True
         node_write = tx.calls[1]
-        assert "dump_version = $dump_version" in node_write[0]
-        assert node_write[1]["dump_version"] == NEW
+        assert f"dump_version = {data_type[:-1]}.dump_version" in node_write[0]
+        (row,) = node_write[1][data_type]
+        assert row["dump_version"] == NEW
 
     @pytest.mark.asyncio
     async def test_an_unchanged_legacy_node_is_stamped(self) -> None:

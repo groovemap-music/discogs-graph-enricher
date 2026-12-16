@@ -481,26 +481,3 @@ class Neo4jBatchProcessor:
     async def _process_releases_batch(self, messages: list[PendingMessage]) -> set[int]:
         self._projector.logger = logger
         return await self._projector._process_releases_batch(messages)
-
-    @staticmethod
-    async def _prune_stale_edges(
-        tx: Any,
-        label: str,
-        records: list[dict[str, Any]],
-        *,
-        rel_type: str,
-        target_label: str,
-        target_key: str,
-        desired: Callable[[dict[str, Any]], list[Any]],
-        outgoing: bool = True,
-    ) -> None:
-        await Neo4jBatchProjector._prune_stale_edges(
-            tx,
-            label,
-            records,
-            rel_type=rel_type,
-            target_label=target_label,
-            target_key=target_key,
-            desired=desired,
-            outgoing=outgoing,
-        )

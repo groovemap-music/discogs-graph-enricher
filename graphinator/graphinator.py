@@ -33,6 +33,7 @@ from graphinator import label_longevity_rank, maintenance_paging
 from graphinator import telemetry as gm_telemetry
 from graphinator.batch_processor import DEFAULT_MAX_HOLD_S, DEFAULT_MAX_PENDING, PENDING_PER_PREFETCH, BatchConfig, Neo4jBatchProcessor
 from graphinator.batch_processor import DEFAULT_MAX_REQUEUES as BATCH_DEFAULT_MAX_REQUEUES
+from graphinator.batch_projection import has_usable_id
 from graphinator.config import GraphinatorConfig
 from graphinator.entity_projection import (
     process_artist,
@@ -177,9 +178,11 @@ graph: AsyncResilientNeo4jDriver | None = None
 neo4j_verified = False
 rabbitmq_verified = False
 
-# Batch processor (optional, enabled via BATCH_MODE env var)
+# Batch processor (optional, enabled via NEO4J_BATCH_MODE)
 batch_processor: Neo4jBatchProcessor | None = None
-BATCH_MODE = os.environ.get("NEO4J_BATCH_MODE", "true").lower() == "true"
+# Which write path deliveries take. main() sets it from GraphinatorConfig.batch_mode, which parses
+# NEO4J_BATCH_MODE strictly and refuses to start on a value it does not recognise; batch mode is the default.
+BATCH_MODE = True
 BATCH_SIZE = int(os.environ.get("NEO4J_BATCH_SIZE", "100"))
 BATCH_FLUSH_INTERVAL = float(os.environ.get("NEO4J_BATCH_FLUSH_INTERVAL", "5.0"))
 # Held-delivery bound: deliveries waiting out Neo4j backoff longer than this go back to RabbitMQ with
@@ -2339,9 +2342,9 @@ def make_message_handler(
 
                 # Validate required 'id' field — nack with requeue=False to avoid
                 # infinite requeue loop for malformed messages (matches tableinator).
-                # Check both missing key and None value since normalize_record
-                # sets id=None when the raw message lacks an id field.
-                if not record.get("id"):
+                # The batch projector applies the same rule: a missing or None id, and for a
+                # master the "no master" sentinel "0", is dead-lettered on either path.
+                if not has_usable_id(data_type, record):
                     logger.error("❌ Message missing 'id' field", data_type=data_type)
                     consumed_error_type = "MissingIdError"
                     gm_telemetry.record_message(entity, "failed", time.perf_counter() - started)
@@ -2546,7 +2549,7 @@ async def progress_reporter() -> None:
 
 
 async def main() -> None:
-    global config, graph, queues, rabbitmq_manager, active_connection, active_channel, connection_check_task, batch_processor
+    global config, graph, queues, rabbitmq_manager, active_connection, active_channel, connection_check_task, batch_processor, BATCH_MODE
     global neo4j_verified, rabbitmq_verified
 
     # Set up signal handlers for graceful shutdown
@@ -2574,6 +2577,7 @@ async def main() -> None:
     except ValueError as e:
         logger.error("❌ Configuration error", error=str(e))
         raise StartupError("configuration error") from e
+    BATCH_MODE = config.batch_mode
 
     # Start health server
     health_server = HealthServer(config.health_port, get_health_data)

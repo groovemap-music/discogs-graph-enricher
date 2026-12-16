@@ -95,7 +95,7 @@ OTEL_SERVICE_NAME=graphinator                        # Overrides the service.nam
 OTEL_RESOURCE_ATTRIBUTES=service.namespace=groovemap,deployment.environment.name=dev  # Extra resource attributes (default: empty)
 
 # Batch Processing (Enabled by Default)
-NEO4J_BATCH_MODE=true               # Enable batch processing (default: true)
+NEO4J_BATCH_MODE=true               # true/1/yes/on or false/0/no/off (default: true; other values fail startup)
 NEO4J_BATCH_SIZE=100                # Records per batch (default: 100)
 NEO4J_BATCH_FLUSH_INTERVAL=5.0      # Seconds between automatic flushes (default: 5.0)
 NEO4J_BATCH_MAX_HOLD_S=1500          # Seconds a delivery is held through a Neo4j outage before it returns to RabbitMQ (default: 1500)
@@ -105,6 +105,8 @@ NEO4J_BATCH_MAX_WRITE_S=120          # Seconds one Neo4j write may run before it
 # Health
 HEALTH_PORT=8001                    # Health server port (default: 8001; invalid values fail startup)
 ```
+
+`NEO4J_BATCH_MODE` takes the shared boolean tokens, case-insensitive: `true`, `1`, `yes` or `on` selects batch processing, `false`, `0`, `no` or `off` the per-message path, and unset or blank means batch. Any other value is a configuration error that stops startup, so a typo cannot silently pick a write path. Both paths write the same graph: the per-message path runs the batch path's row builders and Cypher for a one-record batch.
 
 The health server listens on **8001**, the health role port for every graph enricher. Set `HEALTH_PORT` (1-65535) to override it; the image `HEALTHCHECK` follows the same variable. A non-integer or out-of-range value is rejected at startup with a configuration error rather than falling back to 8001.
 

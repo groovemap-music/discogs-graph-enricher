@@ -49,9 +49,10 @@ def _single_tx() -> tuple[MagicMock, list[tuple[str, dict[str, Any]]]]:
 
 
 def _master_prune_keep(executed: list[tuple[str, dict[str, Any]]]) -> list[Any]:
-    prunes = [params for query, params in executed if "DELETE rel" in query and "[rel:DERIVED_FROM]" in query]
+    prunes = [params for query, params in executed if "DELETE rel" in query and "DERIVED_FROM" in query]
     assert len(prunes) == 1
-    return prunes[0]["keep"]
+    (record,) = prunes[0]["records"]
+    return record["masters"]
 
 
 class TestEntityProjectionMasterSentinel:
@@ -62,7 +63,7 @@ class TestEntityProjectionMasterSentinel:
 
         assert await process_release(tx, {"id": "r1", "sha256": "h", "master_id": master_id}) is True
 
-        assert not [q for q, _ in executed if "MERGE (m_r:Master" in q]
+        assert not [q for q, _ in executed if "MERGE (m:Master" in q]
         assert _master_prune_keep(executed) == []
 
     @pytest.mark.asyncio
@@ -71,7 +72,7 @@ class TestEntityProjectionMasterSentinel:
 
         await process_release(tx, {"id": "r1", "sha256": "h"})
 
-        assert not [q for q, _ in executed if "MERGE (m_r:Master" in q]
+        assert not [q for q, _ in executed if "MERGE (m:Master" in q]
         assert _master_prune_keep(executed) == []
 
     @pytest.mark.asyncio
@@ -80,8 +81,8 @@ class TestEntityProjectionMasterSentinel:
 
         await process_release(tx, {"id": "r1", "sha256": "h", "master_id": "998877"})
 
-        merges = [params for q, params in executed if "MERGE (m_r:Master" in q]
-        assert merges == [{"id": "r1", "m_id": "998877"}]
+        merges = [params for q, params in executed if "MERGE (m:Master" in q]
+        assert merges == [{"masters": [{"release_id": "r1", "master_id": "998877"}]}]
         assert _master_prune_keep(executed) == ["998877"]
 
 
