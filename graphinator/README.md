@@ -364,6 +364,8 @@ After all queues have been consumed, the graphinator performs cleanup and enrich
 1. **Artist Stats** — Runs `compute_artist_stats()` to pre-compute each Artist's counts and primary genre (see below)
 1. **Person Credit Counts** — Runs `compute_person_credit_counts()` to recount every Person's credits (see below)
 
+> **Removed records are kept.** None of these steps removes an Artist, Label, Master, or Release that a newer dump no longer contains. The hash skip writes nothing for an unchanged record, so no "last seen" mark exists to sweep by. Merged and deleted Discogs records stay in the graph and in every statistic until the graph is rebuilt from a fresh dump.
+
 ### 📊 Pre-Computed Node Properties
 
 After graph import of releases, the graphinator runs `compute_genre_style_stats()`, `compute_artist_stats()` and `compute_person_credit_counts()` to set aggregate properties directly on nodes. These pre-computed stats avoid expensive traversal queries at API request time.

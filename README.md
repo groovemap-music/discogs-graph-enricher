@@ -71,6 +71,14 @@ Record hashes make repeated deliveries idempotent. Once every queue has reported
 completion for the same extraction version, the service flushes pending batches,
 removes unresolved stub nodes, and refreshes aggregate graph statistics.
 
+### Records Discogs removes are not removed here
+
+The service only adds and updates. A later dump that no longer contains an Artist,
+Label, Master, or Release does not delete it: the node and its edges stay in the graph,
+and merged or deleted releases keep counting in every statistic. Stub cleanup removes
+only isolated nodes that never received a `sha256`. To drop removed records, rebuild
+the graph from a fresh dump.
+
 ### Retained technical identifiers
 
 Some identifiers intentionally remain stable across the repository extraction:
