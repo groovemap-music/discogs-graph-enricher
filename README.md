@@ -54,6 +54,18 @@ rabbitmqctl set_permissions -p / groovemap ".*" ".*" ".*"
 See the
 [configuration reference](graphinator/README.md#configuration) for all settings.
 
+### See it work
+
+```bash
+just demo             # needs Docker and the pinned neo4j and rabbitmq images
+```
+
+`just demo` starts a throwaway Neo4j and RabbitMQ (the images `just test-integration` pins, on
+loopback only, removed on exit), applies the pinned schema, runs the service, publishes the
+`groovemap.catalog-events` contract's fixture events (an artist, label, master and release, each
+followed by its `file_complete`), and prints the node counts by label and what the fixture release
+links to. The events normally come from `discogs-ingestion`; this stands in for it.
+
 ## Inputs and outputs
 
 The service consumes the `artists`, `labels`, `masters`, and `releases` queues from
