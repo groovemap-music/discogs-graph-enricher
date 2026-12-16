@@ -1211,6 +1211,7 @@ class TestCheckFileCompletionComputeGenreStyleStats:
 
     @pytest.mark.asyncio
     @patch("graphinator.graphinator.cleanup_sentinel_master", new=AsyncMock(return_value=True))
+    @patch("graphinator.graphinator.mark_removed_records", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_artist_stats", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_person_credit_counts", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_genre_style_stats", new_callable=AsyncMock)
@@ -1322,6 +1323,7 @@ class TestCheckFileCompletionMaintenanceFailure:
 
     @pytest.mark.asyncio
     @patch("graphinator.graphinator.cleanup_sentinel_master", new=AsyncMock(return_value=True))
+    @patch("graphinator.graphinator.mark_removed_records", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_artist_stats", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_person_credit_counts", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_genre_style_stats", new_callable=AsyncMock)

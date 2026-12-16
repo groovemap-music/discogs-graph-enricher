@@ -45,6 +45,9 @@ if TYPE_CHECKING:
 DUMP_VERSION_FIELD = "dump_version"
 HASH_FIELD = "sha256"
 PROJECTION_VERSION_FIELD = "projection_version"
+LAST_SEEN_FIELD = "last_seen_dump"
+REMOVED_FIELD = "removed_from_discogs"
+REMOVED_IN_FIELD = "removed_in_dump"
 
 STORED_STATE_COLUMNS = f"n.{HASH_FIELD} AS hash, n.{DUMP_VERSION_FIELD} AS version, n.{PROJECTION_VERSION_FIELD} AS projection"
 """What the gate reads from a node ``n``: its hash, dump version and projection version."""
@@ -198,3 +201,31 @@ def stamp_cypher(label: str) -> str:
     WHERE n.{DUMP_VERSION_FIELD} IS NULL
     SET n.{DUMP_VERSION_FIELD} = row.dump_version
     """
+
+
+def seen_cypher(label: str) -> str:
+    """Cypher that records the dump a node was last delivered in, and clears a removal mark.
+
+    Runs for every versioned record the consumer sees, including the ones the hash gate
+    skips, so a node's ``last_seen_dump`` says which dump last contained it. A copy older
+    than what the node already records changes nothing, so a late replay cannot move the
+    mark back or un-remove a node.
+    """
+    return f"""
+    UNWIND $rows AS row
+    MATCH (n:{label} {{id: row.id}})
+    WHERE coalesce(n.{LAST_SEEN_FIELD}, n.{DUMP_VERSION_FIELD}) IS NULL
+       OR coalesce(n.{LAST_SEEN_FIELD}, n.{DUMP_VERSION_FIELD}) <= row.dump_version
+    SET n.{LAST_SEEN_FIELD} = row.dump_version
+    REMOVE n.{REMOVED_FIELD}, n.{REMOVED_IN_FIELD}
+    """
+
+
+def seen_rows(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The ``{id, dump_version}`` rows for the versioned records of a delivery."""
+    rows = []
+    for record in records:
+        version = record_dump_version(record)
+        if version is not None:
+            rows.append({"id": record["id"], DUMP_VERSION_FIELD: version})
+    return rows

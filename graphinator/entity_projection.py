@@ -17,6 +17,8 @@ from graphinator.record_version import (
     decide,
     record_dump_version,
     record_hash,
+    seen_cypher,
+    seen_rows,
     stamp_cypher,
 )
 
@@ -43,10 +45,17 @@ async def _gated(tx: Any, label: str, record: dict[str, Any]) -> list[dict[str, 
     return [{**record, DUMP_VERSION_FIELD: version}]
 
 
+async def _mark_seen(tx: Any, label: str, record: dict[str, Any]) -> None:
+    """Record the dump this record was delivered in, whether or not it wrote the node."""
+    if rows := seen_rows([record]):
+        await tx.run(seen_cypher(label), rows=rows)
+
+
 async def process_artist(tx: Any, record: dict[str, Any]) -> bool:
     """Project an artist within one transaction, returning whether it changed."""
     records = await _gated(tx, "Artist", record)
     await write_artists(tx, records)
+    await _mark_seen(tx, "Artist", record)
     return bool(records)
 
 
@@ -54,6 +63,7 @@ async def process_label(tx: Any, record: dict[str, Any]) -> bool:
     """Project a label within one transaction, returning whether it changed."""
     records = await _gated(tx, "Label", record)
     await write_labels(tx, records)
+    await _mark_seen(tx, "Label", record)
     return bool(records)
 
 
@@ -61,6 +71,7 @@ async def process_master(tx: Any, record: dict[str, Any]) -> bool:
     """Project a master within one transaction, returning whether it changed."""
     records = await _gated(tx, "Master", record)
     await write_masters(tx, records)
+    await _mark_seen(tx, "Master", record)
     return bool(records)
 
 
@@ -68,4 +79,5 @@ async def process_release(tx: Any, record: dict[str, Any]) -> bool:
     """Project a release within one transaction, returning whether it changed."""
     records = await _gated(tx, "Release", record)
     await write_releases(tx, records)
+    await _mark_seen(tx, "Release", record)
     return bool(records)

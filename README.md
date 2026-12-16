@@ -71,6 +71,20 @@ Record hashes make repeated deliveries idempotent. Once every queue has reported
 completion for the same extraction version, the service flushes pending batches,
 removes unresolved stub nodes, and refreshes aggregate graph statistics.
 
+### Records Discogs removes are marked, not deleted
+
+Nothing is ever deleted for being absent from a dump. Every record the service receives,
+including ones the hash check skips, gets `last_seen_dump` set to its dump version. When a
+dump is complete (all four `extraction_complete` signals arrived and the queues drained),
+post-import maintenance sets `removed_from_discogs = true` and `removed_in_dump` on written
+nodes last seen in an older dump. A partial or failed dump never marks anything, and a record
+that returns in a later dump has the mark cleared. Nodes the dump did not stamp (no
+`dump_version`) are never marked.
+
+Readers must filter on `removed_from_discogs`: that follow-up is theirs, and until it is done
+marked nodes still appear in queries, and merged or deleted releases still count in every
+statistic.
+
 ### Retained technical identifiers
 
 Some identifiers intentionally remain stable across the repository extraction:

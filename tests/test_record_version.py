@@ -139,14 +139,14 @@ class TestOlderCopyAfterNewer:
         # Acknowledged (a newer copy already wrote the node), and the graph is untouched:
         # no node SET and no prune of the newer edges.
         assert settlements == [Settlement.ACK]
-        assert graph.tx.calls == []
+        assert projection_calls(graph.tx.calls) == []
 
     @pytest.mark.asyncio
     async def test_an_unversioned_copy_cannot_overwrite_a_versioned_node(self) -> None:
         graph = FakeGraph({"7": ("h-new", NEW)})
 
         assert await project(graph, "releases", record("releases", "7", "h-old")) == [Settlement.ACK]
-        assert graph.tx.calls == []
+        assert projection_calls(graph.tx.calls) == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
@@ -164,7 +164,7 @@ class TestOlderCopyAfterNewer:
         graph = FakeGraph({"7": ("h", OLD)})
 
         assert await project(graph, "releases", record("releases", "7", "h", NEW)) == [Settlement.ACK]
-        assert graph.tx.calls == []
+        assert projection_calls(graph.tx.calls) == []
 
     @pytest.mark.asyncio
     async def test_the_same_dump_with_different_content_still_writes(self) -> None:
@@ -189,7 +189,7 @@ class TestOlderCopyAfterNewer:
 
         assert await project(graph, "artists", record("artists", "7", "h", NEW)) == [Settlement.ACK]
 
-        [(query, parameters)] = graph.tx.calls
+        [(query, parameters)] = projection_calls(graph.tx.calls)
         assert "SET n.dump_version = row.dump_version" in query
         assert "n.dump_version IS NULL" in query
         assert parameters == {"rows": [{"id": "7", "dump_version": NEW}]}
@@ -293,6 +293,11 @@ class SingleRecordTx(RecordingTx):
 SINGLE = {"artists": process_artist, "labels": process_label, "masters": process_master, "releases": process_release}
 
 
+def projection_calls(calls: list[Any]) -> list[Any]:
+    """The calls that are not the last_seen_dump stamp every delivered record also gets."""
+    return [call for call in calls if "last_seen_dump" not in call[0]]
+
+
 class TestSingleRecordPath:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
@@ -300,7 +305,7 @@ class TestSingleRecordPath:
         tx = SingleRecordTx(("h-new", NEW))
 
         assert await SINGLE[data_type](tx, record(data_type, "7", "h-old", OLD, genres=["Rock"])) is False
-        assert len(tx.calls) == 1
+        assert len(projection_calls(tx.calls)) == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
@@ -318,7 +323,7 @@ class TestSingleRecordPath:
         tx = SingleRecordTx(("h", None))
 
         assert await process_label(tx, record("labels", "7", "h", NEW)) is False
-        [_, (query, parameters)] = tx.calls
+        [_, (query, parameters), _seen] = tx.calls
         assert "SET n.dump_version = row.dump_version" in query
         assert parameters == {"rows": [{"id": "7", "dump_version": NEW}]}
 
@@ -413,7 +418,7 @@ class TestProjectionVersion:
         graph = FakeGraph({"7": ("h", NEW, PROJECTION_VERSION)})
 
         assert await project(graph, data_type, record(data_type, "7", "h", NEW)) == [Settlement.ACK]
-        assert graph.tx.calls == []
+        assert projection_calls(graph.tx.calls) == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
@@ -448,7 +453,7 @@ class TestProjectionVersion:
         tx = SingleRecordTx(("h", NEW, PROJECTION_VERSION))
 
         assert await SINGLE[data_type](tx, record(data_type, "7", "h", NEW)) is False
-        assert len(tx.calls) == 1
+        assert len(projection_calls(tx.calls)) == 1
 
 
 class TestRecordDumpVersion:
