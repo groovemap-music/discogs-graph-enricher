@@ -982,8 +982,8 @@ class TestCheckFileCompletion:
             patch("graphinator.graphinator.queues", {"artists": mock_queue}),
             patch("graphinator.graphinator.CONSUMER_CANCEL_DELAY", 300),
             patch("graphinator.graphinator.schedule_consumer_cancellation", new=AsyncMock()) as mock_schedule,
-            patch("graphinator.graphinator._persist_extraction_signals", new=AsyncMock()),
-            patch("graphinator.graphinator.extraction_complete_signals", set()),
+            patch("graphinator.graphinator.latch.persist", new=AsyncMock()),
+            patch("graphinator.graphinator.latch.signals", set()),
         ):
             result = await check_file_completion(completion_data, "artists", mock_message)
 
@@ -1052,7 +1052,7 @@ class TestCheckFileCompletion:
         graphinator.graphinator.batch_processor = None
         graphinator.graphinator.graph = mock_driver
         # All other types already signalled; this releases signal is the last.
-        graphinator.graphinator.extraction_complete_signals = {"artists", "labels", "masters"}
+        graphinator.graphinator.latch.signals = {"artists", "labels", "masters"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1230,7 +1230,7 @@ class TestCheckFileCompletionComputeGenreStyleStats:
         mock_driver = AsyncMock()
         graphinator.graphinator.graph = mock_driver
         # releases is the final signal — the other three already arrived.
-        graphinator.graphinator.extraction_complete_signals = {"artists", "labels", "masters"}
+        graphinator.graphinator.latch.signals = {"artists", "labels", "masters"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1265,7 +1265,7 @@ class TestCheckFileCompletionComputeGenreStyleStats:
         mock_driver = AsyncMock()
         graphinator.graphinator.graph = mock_driver
         # Fresh run: only this artists signal has arrived so far.
-        graphinator.graphinator.extraction_complete_signals = set()
+        graphinator.graphinator.latch.signals = set()
 
         from graphinator.graphinator import check_file_completion
 
@@ -1310,7 +1310,7 @@ class TestCheckFileCompletionMaintenanceFailure:
 
         graphinator.graphinator.batch_processor = None
         graphinator.graphinator.graph = AsyncMock()
-        graphinator.graphinator.extraction_complete_signals = {"artists", "labels", "masters"}
+        graphinator.graphinator.latch.signals = {"artists", "labels", "masters"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1339,7 +1339,7 @@ class TestCheckFileCompletionMaintenanceFailure:
 
         graphinator.graphinator.batch_processor = None
         graphinator.graphinator.graph = AsyncMock()
-        graphinator.graphinator.extraction_complete_signals = {"artists", "labels", "masters"}
+        graphinator.graphinator.latch.signals = {"artists", "labels", "masters"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1372,7 +1372,7 @@ class TestCheckFileCompletionMaintenanceFailure:
         graphinator.graphinator.batch_processor = None
         graphinator.graphinator.graph = AsyncMock()
         # artists is the final signal — cleanup runs for all labels and fails.
-        graphinator.graphinator.extraction_complete_signals = {"labels", "masters", "releases"}
+        graphinator.graphinator.latch.signals = {"labels", "masters", "releases"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -4625,7 +4625,7 @@ class TestStubCleanupBatchAndOrdering:
         """No cleanup until every type signals extraction_complete."""
         import graphinator.graphinator as g
 
-        g.extraction_complete_signals = set()
+        g.latch.signals = set()
         graph_mock, _ = self._make_graph_mock()
         called: list[str] = []
 
@@ -4666,7 +4666,7 @@ class TestStubCleanupBatchAndOrdering:
             await _await_post_import_maintenance()
             assert called == ["cleanup", "stats"]
 
-        g.extraction_complete_signals = set()
+        g.latch.signals = set()
 
     @pytest.mark.asyncio
     async def test_final_signal_acks_and_retries_in_task_when_maintenance_fails(self) -> None:
@@ -4679,7 +4679,7 @@ class TestStubCleanupBatchAndOrdering:
         """
         import graphinator.graphinator as g
 
-        g.extraction_complete_signals = {"artists", "labels", "masters"}
+        g.latch.signals = {"artists", "labels", "masters"}
         graph_mock, _ = self._make_graph_mock()
         attempts = {"n": 0}
 
@@ -4710,9 +4710,9 @@ class TestStubCleanupBatchAndOrdering:
         # The retry that the nack used to provide now lives in the task.
         assert attempts["n"] == g.POST_IMPORT_MAINTENANCE_MAX_ATTEMPTS
         # Idempotent latch retained so a redelivered signal re-triggers cleanly.
-        assert "releases" in g.extraction_complete_signals
+        assert "releases" in g.latch.signals
 
-        g.extraction_complete_signals = set()
+        g.latch.signals = set()
 
 
 class TestMaintenanceUnderMemoryPressure:

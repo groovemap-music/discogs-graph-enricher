@@ -326,10 +326,10 @@ def reset_extraction_complete_signals() -> Iterator[None]:
     """
     import graphinator.graphinator as g
 
-    saved = set(g.extraction_complete_signals)
-    g.extraction_complete_signals = set()
+    saved = set(g.latch.signals)
+    g.latch.signals = set()
     yield
-    g.extraction_complete_signals = saved
+    g.latch.signals = saved
 
 
 @pytest.fixture(autouse=True)
@@ -387,15 +387,15 @@ def in_memory_extraction_latch(monkeypatch: pytest.MonkeyPatch) -> None:
     import graphinator.graphinator as g
 
     async def load(_version: str) -> set[str]:
-        return set(g.extraction_complete_signals)
+        return set(g.latch.signals)
 
     async def persist(_version: str, _signals: set[str]) -> None:
         return None
 
-    monkeypatch.setattr(g, "_load_extraction_signals", load)
-    monkeypatch.setattr(g, "_persist_extraction_signals", persist)
+    monkeypatch.setattr(g.latch, "load", load)
+    monkeypatch.setattr(g.latch, "persist", persist)
     monkeypatch.setattr(g, "_is_extraction_maintained", AsyncMock(return_value=False))
     monkeypatch.setattr(g, "_stamp_maintenance_success", AsyncMock(return_value=None))
     monkeypatch.setattr(g, "_record_maintenance_failure", AsyncMock(return_value=None))
-    monkeypatch.setattr(g, "extraction_complete_version", None)
-    monkeypatch.setattr(g, "extraction_latch_lock", asyncio.Lock(), raising=False)
+    monkeypatch.setattr(g.latch, "version", None)
+    monkeypatch.setattr(g.latch, "lock", asyncio.Lock(), raising=False)

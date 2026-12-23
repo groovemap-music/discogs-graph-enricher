@@ -55,7 +55,7 @@ def _idle_slots() -> Any:
 def _finished_dump(*, signals: set[str] | None = None, maintained: bool = True) -> Any:
     return (
         patch.object(g, "_latest_extraction_version", AsyncMock(return_value="20261101")),
-        patch.object(g, "_load_extraction_signals", AsyncMock(return_value=set(g.DATA_TYPES) if signals is None else signals)),
+        patch.object(g.latch, "load", AsyncMock(return_value=set(g.DATA_TYPES) if signals is None else signals)),
         patch.object(g, "_is_extraction_maintained", AsyncMock(return_value=maintained)),
     )
 

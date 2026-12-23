@@ -39,8 +39,8 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.skipif(n
 
 # Preserved before the default suite fixture removes the sleep: pacing is what these tests prove.
 _OUTAGE_WAIT = OutageBackoff.wait
-_LOAD_EXTRACTION_SIGNALS = graphinator._load_extraction_signals
-_PERSIST_EXTRACTION_SIGNALS = graphinator._persist_extraction_signals
+_LOAD_EXTRACTION_SIGNALS = graphinator.latch.load
+_PERSIST_EXTRACTION_SIGNALS = graphinator.latch.persist
 
 VERSION = "20261105"
 RECORDS = 40
@@ -136,10 +136,10 @@ async def stack(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest)
     monkeypatch.setattr(graphinator, "graph", driver)
     monkeypatch.setattr(graphinator, "batch_processor", processor)
     monkeypatch.setattr(graphinator, "CONSUMER_CANCEL_DELAY", 0)
-    monkeypatch.setattr(graphinator, "_load_extraction_signals", _LOAD_EXTRACTION_SIGNALS)
-    monkeypatch.setattr(graphinator, "_persist_extraction_signals", _PERSIST_EXTRACTION_SIGNALS)
-    monkeypatch.setattr(graphinator, "extraction_complete_version", None)
-    monkeypatch.setattr(graphinator, "extraction_complete_signals", set())
+    monkeypatch.setattr(graphinator.latch, "load", _LOAD_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "persist", _PERSIST_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "version", None)
+    monkeypatch.setattr(graphinator.latch, "signals", set())
     monkeypatch.setattr(graphinator, "shutdown_requested", False)
     monkeypatch.setattr(graphinator, "completed_files", set())
     graphinator.marker_backoff.reset()
@@ -353,13 +353,13 @@ async def in_backoff_past_the_hold(stack: Stack) -> None:
 async def test_a_marker_cannot_land_while_its_records_are_on_the_broker(stack: Stack, monkeypatch: pytest.MonkeyPatch) -> None:
     """The drain that gates the marker returns the tail to RabbitMQ: the marker has to wait for it."""
     at_landing: list[int] = []
-    real_record = graphinator._record_extraction_signal
+    real_record = graphinator.latch.record
 
     async def record(version: str, data_type: str) -> Any:
         at_landing.append((await stored())[0])
         return await real_record(version, data_type)
 
-    monkeypatch.setattr(graphinator, "_record_extraction_signal", record)
+    monkeypatch.setattr(graphinator.latch, "record", record)
     await in_backoff_past_the_hold(stack)
     await stack.publish({"type": "extraction_complete", "version": VERSION})
 
