@@ -925,7 +925,8 @@ class Neo4jBatchProjector:
     async def _process_artists_batch(self, messages: list[PendingMessage]) -> set[int]:
         """Process a batch of artist records.
 
-        Uses a single session for hash check + write to ensure atomicity.
+        The version gate reads in the session and the write runs in a separate transaction, so the
+        two are not atomic; see the comment at the read for what keeps them consistent.
         Returns indices of messages that should be nacked (e.g. missing 'id').
         """
         nack_indices: set[int] = set()
@@ -939,7 +940,11 @@ class Neo4jBatchProjector:
         if not all_artists:
             return nack_indices
 
-        # Single session for both hash check and write to avoid TOCTOU race
+        # The gate read (auto-commit) and the write (execute_write) are separate transactions, so a
+        # record can change between them. Within this process the engine's per-key lock runs one
+        # write at a time per entity type, which is what keeps two batches from interleaving. Nothing
+        # stops a second consumer process doing so; the writes are idempotent, and the dump-version
+        # gate is re-read on the next delivery.
         async with self.driver.session(database="neo4j") as session:
             artists_to_process, to_stamp, seen = await self._select_writes(session, "Artist", all_artists)
 
@@ -958,7 +963,8 @@ class Neo4jBatchProjector:
     async def _process_labels_batch(self, messages: list[PendingMessage]) -> set[int]:
         """Process a batch of label records.
 
-        Uses a single session for hash check + write to ensure atomicity.
+        The version gate reads in the session and the write runs in a separate transaction, so the
+        two are not atomic; see the comment at the read for what keeps them consistent.
         Returns indices of messages that should be nacked (e.g. missing 'id').
         """
         nack_indices: set[int] = set()
@@ -972,7 +978,11 @@ class Neo4jBatchProjector:
         if not all_labels:
             return nack_indices
 
-        # Single session for both hash check and write to avoid TOCTOU race
+        # The gate read (auto-commit) and the write (execute_write) are separate transactions, so a
+        # record can change between them. Within this process the engine's per-key lock runs one
+        # write at a time per entity type, which is what keeps two batches from interleaving. Nothing
+        # stops a second consumer process doing so; the writes are idempotent, and the dump-version
+        # gate is re-read on the next delivery.
         async with self.driver.session(database="neo4j") as session:
             labels_to_process, to_stamp, seen = await self._select_writes(session, "Label", all_labels)
 
@@ -991,7 +1001,8 @@ class Neo4jBatchProjector:
     async def _process_masters_batch(self, messages: list[PendingMessage]) -> set[int]:
         """Process a batch of master records.
 
-        Uses a single session for hash check + write to ensure atomicity.
+        The version gate reads in the session and the write runs in a separate transaction, so the
+        two are not atomic; see the comment at the read for what keeps them consistent.
         Returns indices of messages that should be nacked (e.g. missing 'id').
         """
         nack_indices: set[int] = set()
@@ -1005,7 +1016,11 @@ class Neo4jBatchProjector:
         if not all_masters:
             return nack_indices
 
-        # Single session for both hash check and write to avoid TOCTOU race
+        # The gate read (auto-commit) and the write (execute_write) are separate transactions, so a
+        # record can change between them. Within this process the engine's per-key lock runs one
+        # write at a time per entity type, which is what keeps two batches from interleaving. Nothing
+        # stops a second consumer process doing so; the writes are idempotent, and the dump-version
+        # gate is re-read on the next delivery.
         async with self.driver.session(database="neo4j") as session:
             masters_to_process, to_stamp, seen = await self._select_writes(session, "Master", all_masters)
 
@@ -1024,7 +1039,8 @@ class Neo4jBatchProjector:
     async def _process_releases_batch(self, messages: list[PendingMessage]) -> set[int]:
         """Process a batch of release records.
 
-        Uses a single session for hash check + write to ensure atomicity.
+        The version gate reads in the session and the write runs in a separate transaction, so the
+        two are not atomic; see the comment at the read for what keeps them consistent.
         Returns indices of messages that should be nacked (e.g. missing 'id').
         """
         nack_indices: set[int] = set()
@@ -1038,7 +1054,11 @@ class Neo4jBatchProjector:
         if not all_releases:
             return nack_indices
 
-        # Single session for both hash check and write to avoid TOCTOU race
+        # The gate read (auto-commit) and the write (execute_write) are separate transactions, so a
+        # record can change between them. Within this process the engine's per-key lock runs one
+        # write at a time per entity type, which is what keeps two batches from interleaving. Nothing
+        # stops a second consumer process doing so; the writes are idempotent, and the dump-version
+        # gate is re-read on the next delivery.
         async with self.driver.session(database="neo4j") as session:
             releases_to_process, to_stamp, seen = await self._select_writes(session, "Release", all_releases)
 
