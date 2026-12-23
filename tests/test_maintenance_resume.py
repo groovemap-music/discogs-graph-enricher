@@ -1,6 +1,6 @@
 """Resumable paged maintenance: bounded statements, checkpoints, resume, step failure.
 
-On lux every post-import attempt died with TransactionTimedOutClientConfiguration because
+On the production host every post-import attempt died with TransactionTimedOutClientConfiguration because
 the Genre/Style/Label stats and the Person credit counts were each ONE statement bounded
 by the whole graph. These tests pin the replacement shape: many short keyed pages, a
 checkpoint after each, resume without redoing a committed page, a smaller page after a

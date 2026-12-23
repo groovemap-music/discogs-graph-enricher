@@ -394,7 +394,7 @@ After graph import of releases, the graphinator runs `compute_genre_style_stats(
 
 #### Genre/Style release series
 
-The per-year release counts of every Genre and Style, which catalog-api's genre and style trends read instead of walking every release of the node (20.7M db hits and 3.9 s for Rock on lux, against about 3 db hits for two properties). Two parallel integer lists:
+The per-year release counts of every Genre and Style, which catalog-api's genre and style trends read instead of walking every release of the node (20.7M db hits and 3.9 s for Rock on the production host, against about 3 db hits for two properties). Two parallel integer lists:
 
 | Property              | Type             | Content                                                                 |
 | --------------------- | ---------------- | ----------------------------------------------------------------------- |

@@ -21,10 +21,10 @@ rank. A rerun over unchanged stats returns one row and writes nothing.
 
 Numbering in Cypher keeps the unchanged labels off the wire: on 2.4M labels (1.1M ranked) the
 Python driver takes about 20 s just to decode 1.1M records, where the server's scan, sort and
-comparison take about 6 s on a laptop container (lux sorted every label in 1.3 s).
+comparison take about 6 s on a laptop container (the production host sorted every label in 1.3 s).
 
 Memory: the read holds about 420 MB of transaction memory at that size (418 MB measured:
-386 MB for the sort, 32 MB for the collected labels). Lux caps transaction memory at 3g in total
+386 MB for the sort, 32 MB for the collected labels). The production host caps transaction memory at 3g in total
 (``dbms.memory.transaction.total.max``), and that cap is shared by every transaction running
 at the time, so the read takes about a seventh of it. The pass runs after the import has
 drained, but catalog-api's reads still use the same pool. A read refused for memory fails
@@ -33,7 +33,7 @@ the step, and the pass retries it.
 Timeout: the writes run while the read is still streaming, each batch in its own session, so
 client memory stays at one batch whatever the number of labels. The read's transaction
 therefore stays open for the whole phase, writes included, and the whole phase has to finish
-inside the server's transaction timeout (600 s on lux, 120 s in the base compose file). On
+inside the server's transaction timeout (600 s on the production host, 120 s in the base compose file). On
 the laptop container a first run writing all 1.1M ranks took 42.5 s, a 5% shift 14 s, and a
 rerun 4.9 s. The read takes no locks, and each batch writes only labels the stream has
 already passed, so the read and the writes never touch the same label. If the read
