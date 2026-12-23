@@ -180,3 +180,45 @@ async def test_single_handler_dead_letters_a_sentinel_master_id_as_the_batch_pat
     message.nack.assert_awaited_once_with(requeue=False)
     message.ack.assert_not_awaited()
     mock_neo4j_driver.session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_batch_gate_read_is_outside_the_write_transaction() -> None:
+    """The batch gate reads in the session, not the write transaction, and the comments say so.
+
+    gm-discogs-graph-enricher-jflg: the comments claimed one session made the check and write
+    atomic. They are separate transactions; only the engine's per-key lock (one process)
+    serialises batches.
+    """
+    from pathlib import Path
+
+    import graphinator.batch_projection as module
+
+    events: list[str] = []
+    tx = RecordingTx()
+    session = AsyncMock()
+
+    async def run(*_args: Any, **_kwargs: Any) -> _NoRows:
+        events.append("gate-read")
+        return _NoRows()
+
+    async def execute_write(fn: Any) -> Any:
+        events.append("write-transaction")
+        return await fn(tx)
+
+    session.run = AsyncMock(side_effect=run)
+    session.execute_write = AsyncMock(side_effect=execute_write)
+    context = AsyncMock()
+    context.__aenter__.return_value = session
+    context.__aexit__.return_value = None
+    driver = MagicMock()
+    driver.session = MagicMock(return_value=context)
+    record = {"id": "1", "name": "A", "sha256": "h"}
+    message = PendingMessage("artists", record, AsyncMock(), AsyncMock())
+    await Neo4jBatchProjector(driver).write("artists", [message])
+
+    assert events == ["gate-read", "write-transaction"]
+    assert all("gate-read" not in call[0] for call in tx.calls)
+    source = Path(module.__file__).read_text()
+    assert "avoid TOCTOU race" not in source
+    assert "ensure atomicity" not in source
