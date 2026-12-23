@@ -931,7 +931,7 @@ async def test_genre_style_label_stats_are_computed_by_paged_statements(neo4j_dr
 
 
 # catalog-api's statement for the two artist counts, verbatim from its
-# tests/test_explore_artist_stats_integration.py (bead gm-catalog-api-87pz). The sweep has
+# tests/test_explore_artist_stats_integration.py. The sweep has
 # to store exactly what this computes.
 CATALOG_API_ARTIST_COUNTS = """
 MATCH (a:Artist)
@@ -1612,7 +1612,7 @@ _REAL_REFRESH_HELPERS = {
 DUMP = "20261101"
 MAINTAINED_AT = "2026-11-04T23:46:15.057Z"
 
-# What lux holds after a pass by the code before STATS_VERSION: stamped and succeeded, every
+# What the production host holds after a pass by the code before STATS_VERSION: stamped and succeeded, every
 # step done under the plain version, and no Artist stats or HAS_STYLE edges anywhere.
 STAMPED_DUMP_SEED = """
 CREATE (:ExtractionCompletion {version: $version, signals: ['releases', 'artists', 'labels', 'masters'],
@@ -1693,7 +1693,7 @@ def count_artist_pages(monkeypatch: pytest.MonkeyPatch, *, crash_at: int | None 
 
 @pytest.mark.asyncio
 async def test_a_restart_on_a_stamped_dump_writes_the_stats_and_keeps_the_stamp(stamped_dump: AsyncDriver) -> None:
-    """Lux's case: no pass will run, and label_stats is done, yet the values must appear."""
+    """The production host's case: no pass will run, and label_stats is done, yet the values must appear."""
     assert await graphinator.resume_pending_maintenance() is False, "a stamped dump gets no maintenance pass"
     assert await rows(stamped_dump, "MATCH (a:Artist) WHERE a.release_count IS NOT NULL RETURN a") == []
 
@@ -1850,7 +1850,7 @@ async def test_a_step_finished_by_older_code_is_not_skipped_and_stamped_as_curre
 
 # ── What catalog-api reads ─────────────────────────────────────────────────
 
-# The completeness marker, verbatim as agreed with gm-catalog-api-j4ml. A reader trusts
+# The completeness marker, verbatim as agreed with catalog-api. A reader trusts
 # HAS_STYLE only when this returns maintained and stats_version >= 1.
 HAS_STYLE_MARKER = """
 MATCH (m:ExtractionCompletion)
@@ -1859,7 +1859,7 @@ ORDER BY coalesce(m.created_at, datetime({epochMillis: 0})) DESC
 LIMIT 1
 """
 
-# How gm-catalog-api-575h tells "computed, no genre" from "not reached yet".
+# How catalog-api tells "computed, no genre" from "not reached yet".
 PRIMARY_GENRE_STATE = """
 MATCH (a:Artist {id: $id})
 RETURN a.primary_genre AS genre, a.release_count IS NOT NULL AS computed

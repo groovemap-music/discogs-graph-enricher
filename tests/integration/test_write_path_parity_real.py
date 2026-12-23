@@ -1,4 +1,4 @@
-"""Both write paths give the same graph on a real Neo4j (gm-discogs-graph-enricher-uobd).
+"""Both write paths give the same graph on a real Neo4j.
 
 The same catalog events go through the production message handler twice: once with
 ``NEO4J_BATCH_MODE`` off (each delivery written on its own) and once with it on (deliveries

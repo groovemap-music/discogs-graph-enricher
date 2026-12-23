@@ -53,7 +53,7 @@ CREDIT_COUNT_PROPERTY = "credit_count"
 # refuses to index a value over 8,164 bytes of UTF-8 (measured on Neo4j 2026: the same
 # for 1-, 2-, 3- and 4-byte characters; 8,165 is rejected). One such name would fail the
 # whole write batch, be retried, and end with the release nacked and lost. The longest real
-# name on lux is 4,159 characters, so real data fits; this bounds the pathological one.
+# name on the production host is 4,159 characters, so real data fits; this bounds the pathological one.
 PERSON_NAME_MAX_BYTES = 8000
 
 

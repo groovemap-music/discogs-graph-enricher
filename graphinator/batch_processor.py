@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 DATA_TYPES = ("artists", "labels", "masters", "releases")
 _CURRENT_FLUSH: ContextVar[_FlushObservation | None] = ContextVar("discogs_graph_flush", default=None)
-# RabbitMQ consumer_timeout on lux (30 minutes). A held delivery must be returned before it, or the
+# RabbitMQ consumer_timeout on the production host (30 minutes). A held delivery must be returned before it, or the
 # broker cancels the consumer and the delivery comes back without being counted.
 BROKER_CONSUMER_TIMEOUT_S = 1800.0
 DEFAULT_MAX_HOLD_S = 1500.0

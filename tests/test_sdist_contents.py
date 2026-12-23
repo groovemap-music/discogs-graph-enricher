@@ -17,7 +17,7 @@ check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
 
 TRACKED = {"pyproject.toml", "README.md", "graphinator/__init__.py"}
-# What a local build packed before the sdist had an include list (gm-discogs-graph-enricher-td5c).
+# What a local build packed before the sdist had an include list.
 LEAKED = [".beads/issues.jsonl", ".bh/state.json", ".claude/settings.json", ".repowise/wiki.db", ".100x/run.md", ".beads.gate.lock"]
 
 

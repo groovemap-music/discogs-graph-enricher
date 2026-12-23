@@ -3,7 +3,7 @@
 ``ROUNDS`` is two imports of the same entities: the first writes them, the second changes
 most of them so the prunes have stale edges to remove. Each round lists records per data
 type, in the order the queues are drained. The records carry the shapes where the paths
-used to disagree (gm-discogs-graph-enricher-uobd): a release whose first label has a
+used to disagree: a release whose first label has a
 catalog number, blank genres and styles, and artists, labels and masters without a name or
 title.
 """

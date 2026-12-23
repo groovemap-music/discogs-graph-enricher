@@ -1,6 +1,6 @@
 """The single-record path and the batch path run the same statements for the same record.
 
-gm-discogs-graph-enricher-uobd: the per-message path (``NEO4J_BATCH_MODE=false``) kept its own
+The per-message path (``NEO4J_BATCH_MODE=false``) kept its own
 copy of every row builder and Cypher statement, and the copies had drifted. It dropped the
 release's catalog number, MERGEd a blank Genre and Style, wrote "Unknown Artist" style
 placeholder names, and wrote the Discogs "0" master sentinel as a real Master. It now calls
@@ -186,7 +186,7 @@ async def test_single_handler_dead_letters_a_sentinel_master_id_as_the_batch_pat
 async def test_batch_gate_read_is_outside_the_write_transaction() -> None:
     """The batch gate reads in the session, not the write transaction, and the comments say so.
 
-    gm-discogs-graph-enricher-jflg: the comments claimed one session made the check and write
+    The comments claimed one session made the check and write
     atomic. They are separate transactions; only the engine's per-key lock (one process)
     serialises batches.
     """

@@ -94,7 +94,7 @@ last_message_time = {"artists": 0.0, "labels": 0.0, "masters": 0.0, "releases": 
 completed_files: set[str] = set()  # Track which files have completed processing
 # Types whose extraction_complete this process has settled. A type that is in completed_files, has no
 # consumer and is not in here is waiting for its terminal marker, which the extractor publishes only
-# after every file is done and so lands on a queue nobody is consuming (gm-discogs-graph-enricher-8kww).
+# after every file is done and so lands on a queue nobody is consuming.
 extraction_signalled: set[str] = set()
 
 # Paces every record requeue, because nothing else does: RabbitMQ 4.3.5 and 4.4.0 do not
@@ -186,7 +186,7 @@ BATCH_MODE = True
 BATCH_SIZE = int_setting_or_default("NEO4J_BATCH_SIZE", 100)
 BATCH_FLUSH_INTERVAL = float_setting_or_default("NEO4J_BATCH_FLUSH_INTERVAL", 5.0)
 # Held-delivery bound: deliveries waiting out Neo4j backoff longer than this go back to RabbitMQ with
-# requeue=True. BatchConfig rejects values that could reach the broker consumer_timeout (lux: 30 minutes).
+# requeue=True. BatchConfig rejects values that could reach the broker consumer_timeout (production host: 30 minutes).
 BATCH_MAX_HOLD_S = float_setting_or_default("NEO4J_BATCH_MAX_HOLD_S", DEFAULT_MAX_HOLD_S)
 # Times a held delivery may go back to RabbitMQ before it is dead-lettered instead.
 BATCH_MAX_REQUEUES = int_setting_or_default("NEO4J_BATCH_MAX_REQUEUES", BATCH_DEFAULT_MAX_REQUEUES)
@@ -1537,7 +1537,7 @@ def _node_stat_metrics(node: str) -> list[tuple[tuple[str, ...], str]]:
     ``DISTINCT`` is needed: the ``IS`` edge is ``MERGE``d, so a release has at most one
     edge to a node (checked live on Rock, Pop, Electronic, Folk/World/Country and Jazz:
     edges equal distinct releases), and the distinct set only cost memory (286 MB for
-    Rock). On lux the year groups took Rock from 14.3M db hits to 20.7M, the price of
+    Rock). On the production host the year groups took Rock from 14.3M db hits to 20.7M, the price of
     reading ``r.year`` once per release. The series uses the same ``year > 0``
     predicate and grouping as catalog-api's live trends traversal, so it equals that
     traversal.
@@ -1548,7 +1548,7 @@ def _node_stat_metrics(node: str) -> list[tuple[tuple[str, ...], str]]:
     ever points at an Artist and an ``ON`` edge only at a Label (both are ``MERGE``d
     against those labels in entity_projection and batch_projection), so those two need
     no label check on the target. That took Rock from 248.0M db hits and 21.6 s to
-    232.6M and 18.8 s on lux, which pays for reading the year above.
+    232.6M and 18.8 s on the production host, which pays for reading the year above.
     """
     other_label, other_prop = ("Style", "style_count") if node == "Genre" else ("Genre", "genre_count")
     return [
@@ -1603,12 +1603,12 @@ def build_label_stats_page_cypher() -> str:
     ``peak_decade``, see graphinator/README.md "Label longevity"), and one
     ``(:Label)-[:HAS_STYLE {release_count}]->(:Style)`` per style of its releases, with no
     cap on styles. The style counts are an edge and not list properties because
-    ``/api/label/{id}/similar`` has to go from a style to the labels carrying it: on lux
+    ``/api/label/{id}/similar`` has to go from a style to the labels carrying it: on the production host
     Pop Rock reaches 74,053 of the 2.43M labels, which an edge reads directly and a list
     property could only find by scanning every Label. An edge whose style the label no
     longer has is deleted, so the edges always equal a live count.
 
-    The artists, genres and styles share ONE expansion of each release, which on lux
+    The artists, genres and styles share ONE expansion of each release, which on the production host
     takes the largest label (1818, 762,594 releases) from 21.4M db hits to 14.4M, in 2.7 s
     and 64 MB. The release count and the longevity come from ONE walk of the label's
     releases, grouped by ``r.year`` (a few hundred groups at most), which replaces the
@@ -1680,7 +1680,7 @@ def build_artist_stats_page_cypher() -> str:
       last pass removes it.
 
     Every artist is computed the same way, placeholders included: Various (id 194,
-    1,361,622 releases) takes 4.0 s, 29M db hits and 49 MB on lux, inside the 600 s
+    1,361,622 releases) takes 4.0 s, 29M db hits and 49 MB on the production host, inside the 600 s
     transaction budget. Labels and genres share ONE expansion of each release. The
     ``ORDER BY`` sits before the ``collect``, which keeps that order.
     """

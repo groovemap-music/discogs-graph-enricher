@@ -1,4 +1,4 @@
-"""Health must follow the backends, not the code path (gm-discogs-graph-enricher-o3my).
+"""Health must follow the backends, not the code path.
 
 The service used to answer HTTP 200 "healthy" while Neo4j was unreachable: ``graph`` was assigned
 before connectivity was checked, so "starting" lasted a few lines, and ``graph`` was never set back

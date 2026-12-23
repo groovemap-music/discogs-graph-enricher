@@ -1,4 +1,4 @@
-"""The startup constraint check against a real Neo4j (gm-discogs-graph-enricher-wy0p)."""
+"""The startup constraint check against a real Neo4j."""
 
 from __future__ import annotations
 

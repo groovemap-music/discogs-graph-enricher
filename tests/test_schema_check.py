@@ -1,4 +1,4 @@
-"""Startup must refuse a Neo4j without the key constraints the MERGE keys rely on (gm-discogs-graph-enricher-wy0p).
+"""Startup must refuse a Neo4j without the key constraints the MERGE keys rely on.
 
 The service used to run only ``RETURN 1`` at startup. Releases and artists flush concurrently and both
 ``MERGE (a:Artist {id})``; with no uniqueness constraint behind that key both can create the node.

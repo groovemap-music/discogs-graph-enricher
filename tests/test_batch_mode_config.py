@@ -1,6 +1,6 @@
 """NEO4J_BATCH_MODE parsing: the shared boolean tokens pick a write path, anything else stops startup.
 
-Before gm-discogs-graph-enricher-uobd only the exact text ``true`` enabled batch mode, so the
+Before the write-path parity fix only the exact text ``true`` enabled batch mode, so the
 ``1`` and ``yes`` the shared config treats as true silently selected the per-message path.
 """
 
