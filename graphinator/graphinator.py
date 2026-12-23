@@ -41,6 +41,7 @@ from graphinator.entity_projection import (
     process_master,
     process_release,
 )
+from graphinator.extraction_latch import EXTRACTION_LATCH_UNKNOWN_VERSION, ExtractionLatch
 from graphinator.master_reference import NO_MASTER_ID
 from graphinator.person_credits import CREDIT_COUNT_PROPERTIES, build_credit_count_page_cypher
 from graphinator.queue_names import (
@@ -114,24 +115,9 @@ marker_backoff = OutageBackoff(f"{SERVICE_NAME}-marker")
 # blocks nothing while it waits, and losing one means that type's signal never lands, so
 # the budget is wide.
 MARKER_MAX_REQUEUES = 500
-# Track which data types have delivered an extraction_complete signal. Stub
-# cleanup and aggregate stats are deferred until EVERY type has signalled, so
-# cross-type stub creation (release batches MERGE Artist/Label/Master stubs)
-# has fully stopped before we DETACH DELETE.
-#
-# This set is only a CACHE of the durable latch stored in Neo4j (see
-# _load_extraction_signals). Acking a signal destroys the only other copy — the
-# queued message — so a restart between the first and last signal used to lose
-# them all: the final signal then found 1-of-4, deferred forever, and post-import
-# maintenance silently never ran. The latch is also keyed by extraction VERSION,
-# so a long-lived process cannot carry a completed run's signals into the next
-# dump and fire maintenance while other queues are still importing.
-extraction_complete_signals: set[str] = set()
-extraction_complete_version: str | None = None
-# Four consumers share this singleton cache. Serialize the entire read/commit/
-# publish operation, including version switches, not just the database write.
-extraction_latch_lock = asyncio.Lock()
-EXTRACTION_LATCH_UNKNOWN_VERSION = "unknown"
+# The durable extraction_complete latch and its in-process cache: see extraction_latch.
+latch = ExtractionLatch(lambda: graph)
+
 # Post-import maintenance runs DETACHED from the AMQP delivery that triggers it
 # (see check_file_completion). Strong references are held here so the loop cannot
 # garbage-collect the task mid-flight.
@@ -757,92 +743,6 @@ async def _recover_consumers() -> None:
         await close_rabbitmq_connection()
 
 
-async def _load_extraction_signals(version: str) -> set[str]:
-    """Read the durable extraction_complete latch for this version from Neo4j.
-
-    Returns the set of data types that have already signalled. Raises if Neo4j
-    cannot answer — the caller must requeue rather than assume "none signalled",
-    which would re-run maintenance state from scratch.
-    """
-    if graph is None:
-        return set()
-
-    async with graph.session(database="neo4j") as session:
-        result = await session.run(
-            """
-            MATCH (m:ExtractionCompletion {version: $version})
-            UNWIND coalesce(m.signals, []) AS signal
-            RETURN collect(DISTINCT signal) AS signals
-            """,
-            version=version,
-        )
-        record = await result.single()
-
-    # Older concurrent first writes could create duplicate version nodes before
-    # the process lock existed. Recover every committed signal without deleting
-    # historical nodes or requiring a runtime uniqueness migration.
-    if record is None or record["signals"] is None:
-        return set()
-    return {str(signal) for signal in record["signals"]}
-
-
-async def _persist_extraction_signals(version: str, signals: set[str]) -> None:
-    """Write the extraction_complete latch for this version to Neo4j.
-
-    Union with the stored property rather than replace it with a cache snapshot.
-    Reading the property in its own SET expression lets Neo4j acquire its write
-    lock before that read, preserving overlapping updates to an existing node.
-    First creation is serialized by extraction_latch_lock in the supported
-    single-service process; this does not require runtime schema changes.
-    """
-    if graph is None:
-        raise RuntimeError("Neo4j driver is not initialized")
-
-    async with graph.session(database="neo4j") as session:
-        result = await session.run(
-            """
-            MERGE (m:ExtractionCompletion {version: $version})
-            ON CREATE SET m.created_at = datetime()
-            SET m.signals = reduce(recorded = coalesce(m.signals, []), signal IN $signals |
-                CASE WHEN signal IN recorded THEN recorded ELSE recorded + [signal] END),
-                m.updated_at = datetime()
-            """,
-            version=version,
-            signals=sorted(signals),
-        )
-        # Auto-commit queries are lazy: consume the result and surface commit
-        # failures before publishing cache state or destroying the AMQP delivery.
-        await result.consume()
-
-
-async def _record_extraction_signal(version: str, data_type: str) -> set[str]:
-    """Commit one signal, then publish and return this version's cache snapshot.
-
-    Keep the candidate private until persistence succeeds. A failed duplicate
-    must not discard a previously committed signal, and a failed first delivery
-    must not let another consumer see completion that was never committed.
-    """
-    global extraction_complete_signals, extraction_complete_version
-
-    async with extraction_latch_lock:
-        changed_version = extraction_complete_version != version
-        persisted = await _load_extraction_signals(version) if changed_version else extraction_complete_signals
-        candidate = persisted | {data_type}
-        await _persist_extraction_signals(version, candidate)
-        if changed_version:
-            if extraction_complete_version is not None:
-                logger.info(
-                    "🔄 New extraction version — resetting the completion latch",
-                    previous_version=extraction_complete_version,
-                    version=version,
-                )
-            if persisted:
-                logger.info("📥 Restored extraction_complete signals", version=version, received=sorted(persisted))
-        extraction_complete_signals = candidate
-        extraction_complete_version = version
-        return set(candidate)
-
-
 MAINTENANCE_ERROR_MAX_CHARS = 500
 
 
@@ -887,12 +787,12 @@ async def _stamp_maintenance_success(version: str) -> None:
     Idempotent: the first stamp wins (coalesce), so a re-run never moves it, and any
     earlier maintenance_error is cleared. Only this version's node is touched, and only
     maintenance_* properties and stats_version — never `signals`, which stays owned by the
-    latch writer. Runs under extraction_latch_lock like every other write to this node.
+    latch writer. Runs under latch.lock like every other write to this node.
     """
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
 
-    async with extraction_latch_lock, graph.session(database="neo4j") as session:
+    async with latch.lock, graph.session(database="neo4j") as session:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
@@ -920,7 +820,7 @@ async def _record_maintenance_failure(version: str, error: str) -> None:
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
 
-    async with extraction_latch_lock, graph.session(database="neo4j") as session:
+    async with latch.lock, graph.session(database="neo4j") as session:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
@@ -951,7 +851,7 @@ async def resume_pending_maintenance() -> bool:
         version = await _latest_extraction_version()
         if version is None:
             return False
-        signals = await _load_extraction_signals(version)
+        signals = await latch.load(version)
         if not signals.issuperset(DATA_TYPES) or await _is_extraction_maintained(version):
             return False
     except Exception as e:
@@ -974,7 +874,7 @@ async def _stats_refresh_version() -> str | None:
     version = await _latest_extraction_version()
     if version is None:
         return None
-    signals = await _load_extraction_signals(version)
+    signals = await latch.load(version)
     if not signals.issuperset(DATA_TYPES) or not await _is_extraction_maintained(version):
         return None
     async with graph.session(database="neo4j") as session:
@@ -1057,7 +957,7 @@ async def _stamp_stats_version(version: str) -> None:
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
 
-    async with extraction_latch_lock, graph.session(database="neo4j") as session:
+    async with latch.lock, graph.session(database="neo4j") as session:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
@@ -1199,7 +1099,7 @@ async def check_file_completion(data: dict[str, Any], data_type: str, message: A
         # coordination state.
         version = str(data.get("version") or EXTRACTION_LATCH_UNKNOWN_VERSION)
         try:
-            signals = await _record_extraction_signal(version, data_type)
+            signals = await latch.record(version, data_type)
         except Exception as e:
             logger.error(
                 "❌ Failed to persist extraction_complete latch — requeueing the signal",
@@ -1859,7 +1759,7 @@ async def _store_label_longevity_rank_of(version: str, rank_of: int) -> None:
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
 
-    async with extraction_latch_lock, graph.session(database="neo4j") as session:
+    async with latch.lock, graph.session(database="neo4j") as session:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})

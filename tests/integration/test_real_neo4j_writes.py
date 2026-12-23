@@ -23,8 +23,8 @@ from graphinator.person_credits import CREDIT_COUNT_PROPERTIES, build_credit_cou
 pytestmark = pytest.mark.integration
 
 # Preserve real helpers before the default suite fixture substitutes an in-memory latch.
-_LOAD_EXTRACTION_SIGNALS = graphinator._load_extraction_signals
-_PERSIST_EXTRACTION_SIGNALS = graphinator._persist_extraction_signals
+_LOAD_EXTRACTION_SIGNALS = graphinator.latch.load
+_PERSIST_EXTRACTION_SIGNALS = graphinator.latch.persist
 
 
 def pending(data_type: str, data: dict[str, Any]) -> PendingMessage:
@@ -65,8 +65,8 @@ async def test_concurrent_first_signals_are_durable_at_ack(neo4j_driver: AsyncDr
     """Use real load/commit awaits through the four consumer completion handlers."""
     monkeypatch.setattr(graphinator, "graph", neo4j_driver)
     monkeypatch.setattr(graphinator, "batch_processor", None)
-    monkeypatch.setattr(graphinator, "_load_extraction_signals", _LOAD_EXTRACTION_SIGNALS)
-    monkeypatch.setattr(graphinator, "_persist_extraction_signals", _PERSIST_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "load", _LOAD_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "persist", _PERSIST_EXTRACTION_SIGNALS)
     acknowledged: set[str] = set()
     ack_lock = asyncio.Lock()
     messages = []
@@ -118,8 +118,8 @@ async def test_historical_duplicate_version_nodes_restore_every_committed_signal
     """Recover old first-MERGE races without DDL, deletion, or cross-version leakage."""
     monkeypatch.setattr(graphinator, "graph", neo4j_driver)
     monkeypatch.setattr(graphinator, "batch_processor", None)
-    monkeypatch.setattr(graphinator, "_load_extraction_signals", _LOAD_EXTRACTION_SIGNALS)
-    monkeypatch.setattr(graphinator, "_persist_extraction_signals", _PERSIST_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "load", _LOAD_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "persist", _PERSIST_EXTRACTION_SIGNALS)
     await one(
         neo4j_driver,
         """
@@ -789,8 +789,8 @@ async def test_maintained_at_stamp_on_real_neo4j(neo4j_driver: AsyncDriver, monk
     monkeypatch.setattr(graphinator, "graph", neo4j_driver)
     for name, fn in _REAL_MAINTENANCE_HELPERS.items():
         monkeypatch.setattr(graphinator, name, fn)
-    monkeypatch.setattr(graphinator, "_load_extraction_signals", _LOAD_EXTRACTION_SIGNALS)
-    monkeypatch.setattr(graphinator, "_persist_extraction_signals", _PERSIST_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "load", _LOAD_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "persist", _PERSIST_EXTRACTION_SIGNALS)
     signals = set(graphinator.DATA_TYPES)
     await _PERSIST_EXTRACTION_SIGNALS("dump-1", signals)
     await asyncio.sleep(0.01)
@@ -1603,7 +1603,6 @@ async def test_stub_name_backfill_is_batched_resumable_and_fill_only(neo4j_drive
 # ── Stats refresh on an already-stamped dump ───────────────────────────────
 
 _REAL_REFRESH_HELPERS = {
-    "_load_extraction_signals": _LOAD_EXTRACTION_SIGNALS,
     "_is_extraction_maintained": _REAL_MAINTENANCE_HELPERS["_is_extraction_maintained"],
     "_latest_extraction_version": _REAL_MAINTENANCE_HELPERS["_latest_extraction_version"],
     "_stamp_maintenance_success": _REAL_MAINTENANCE_HELPERS["_stamp_maintenance_success"],

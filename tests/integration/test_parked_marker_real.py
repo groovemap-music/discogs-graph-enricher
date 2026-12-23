@@ -35,8 +35,8 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.skipif(not os.environ.get("RABBITMQ_URL"), reason="RABBITMQ_URL not set")]
 
 # Preserved before the default suite fixture replaces them: the real latch is what is timed.
-_LOAD_EXTRACTION_SIGNALS = graphinator._load_extraction_signals
-_PERSIST_EXTRACTION_SIGNALS = graphinator._persist_extraction_signals
+_LOAD_EXTRACTION_SIGNALS = graphinator.latch.load
+_PERSIST_EXTRACTION_SIGNALS = graphinator.latch.persist
 
 VERSION = "20261106"
 PARKED = ("artists", "labels", "masters")
@@ -160,10 +160,10 @@ async def stack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Stack]:
     monkeypatch.setattr(graphinator, "graph", driver)
     monkeypatch.setattr(graphinator, "BATCH_MODE", False)
     monkeypatch.setattr(graphinator, "batch_processor", None)
-    monkeypatch.setattr(graphinator, "_load_extraction_signals", _LOAD_EXTRACTION_SIGNALS)
-    monkeypatch.setattr(graphinator, "_persist_extraction_signals", _PERSIST_EXTRACTION_SIGNALS)
-    monkeypatch.setattr(graphinator, "extraction_complete_version", None)
-    monkeypatch.setattr(graphinator, "extraction_complete_signals", set())
+    monkeypatch.setattr(graphinator.latch, "load", _LOAD_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "persist", _PERSIST_EXTRACTION_SIGNALS)
+    monkeypatch.setattr(graphinator.latch, "version", None)
+    monkeypatch.setattr(graphinator.latch, "signals", set())
     monkeypatch.setattr(graphinator, "shutdown_requested", False)
     monkeypatch.setattr(graphinator, "_recover_consumers", recover)
     monkeypatch.setattr(graphinator, "STUCK_CHECK_INTERVAL", CHECK_INTERVAL)

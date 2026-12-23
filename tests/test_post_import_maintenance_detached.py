@@ -30,7 +30,7 @@ EXTRACTION_COMPLETE = {"type": "extraction_complete", "version": "20260101"}
 
 def _final_signal_pending() -> None:
     """Seed the three non-triggering signals so the next one is the last."""
-    g.extraction_complete_signals = {"artists", "labels", "masters"}
+    g.latch.signals = {"artists", "labels", "masters"}
 
 
 @pytest.mark.asyncio
@@ -361,7 +361,7 @@ async def test_task_reference_is_held_until_completion() -> None:
 @pytest.mark.asyncio
 async def test_non_final_signal_still_acks_without_maintenance() -> None:
     """Unchanged behavior: an early signal acks and defers all maintenance."""
-    g.extraction_complete_signals = set()
+    g.latch.signals = set()
     message = AsyncMock(spec=AbstractIncomingMessage)
 
     with patch.object(g, "graph", AsyncMock()):

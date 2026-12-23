@@ -27,8 +27,8 @@ import graphinator.graphinator as g
 
 
 # Captured before the suite-wide in_memory_extraction_latch fixture replaces them.
-_REAL_LOAD = g._load_extraction_signals
-_REAL_PERSIST = g._persist_extraction_signals
+_REAL_LOAD = g.latch.load
+_REAL_PERSIST = g.latch.persist
 
 
 def _signal(version: str = "20260101") -> dict[str, Any]:
@@ -58,10 +58,10 @@ class FakeLatchStore:
 def latch(monkeypatch: pytest.MonkeyPatch) -> FakeLatchStore:
     """Replace the Neo4j-backed latch helpers with a durable in-test store."""
     store = FakeLatchStore()
-    monkeypatch.setattr(g, "_load_extraction_signals", store.load)
-    monkeypatch.setattr(g, "_persist_extraction_signals", store.persist)
-    monkeypatch.setattr(g, "extraction_complete_signals", set())
-    monkeypatch.setattr(g, "extraction_complete_version", None)
+    monkeypatch.setattr(g.latch, "load", store.load)
+    monkeypatch.setattr(g.latch, "persist", store.persist)
+    monkeypatch.setattr(g.latch, "signals", set())
+    monkeypatch.setattr(g.latch, "version", None)
     return store
 
 
@@ -97,7 +97,7 @@ async def test_four_concurrent_first_signals_survive_every_ack(latch: FakeLatchS
         await asyncio.gather(*(g.check_file_completion(_signal(), data_type, message) for data_type, message in messages))
 
     assert latch.rows["20260101"] == set(g.DATA_TYPES)
-    assert g.extraction_complete_signals == set(g.DATA_TYPES)
+    assert g.latch.signals == set(g.DATA_TYPES)
     assert all(message.ack.await_count == 1 for _, message in messages)
     assert all(message.nack.await_count == 0 for _, message in messages)
     start.assert_called_once()
@@ -112,13 +112,13 @@ async def test_failed_duplicate_keeps_previously_committed_signal(latch: FakeLat
         await asyncio.sleep(0)
         raise RuntimeError("write failed")
 
-    monkeypatch.setattr(g, "_persist_extraction_signals", fail)
+    monkeypatch.setattr(g.latch, "persist", fail)
     message = AsyncMock(spec=AbstractIncomingMessage)
     await g.check_file_completion(_signal(), "artists", message)
 
     message.ack.assert_not_awaited()
     message.nack.assert_awaited_once_with(requeue=True)
-    assert g.extraction_complete_signals == latch.rows["20260101"] == {"artists"}
+    assert g.latch.signals == latch.rows["20260101"] == {"artists"}
 
 
 @pytest.mark.asyncio
@@ -132,15 +132,15 @@ async def test_concurrent_failure_does_not_publish_or_erase_signals(latch: FakeL
             raise RuntimeError("labels write failed")
         await persist(version, signals)
 
-    monkeypatch.setattr(g, "_persist_extraction_signals", fail_labels)
+    monkeypatch.setattr(g.latch, "persist", fail_labels)
     messages = {data_type: AsyncMock(spec=AbstractIncomingMessage) for data_type in g.DATA_TYPES}
     with patch.object(g, "start_post_import_maintenance") as start:
         await asyncio.gather(*(g.check_file_completion(_signal(), data_type, message) for data_type, message in messages.items()))
         start.assert_not_called()
-        assert latch.rows["20260101"] == g.extraction_complete_signals == {"artists", "masters", "releases"}
+        assert latch.rows["20260101"] == g.latch.signals == {"artists", "masters", "releases"}
         messages["labels"].nack.assert_awaited_once_with(requeue=True)
         messages["labels"].ack.assert_not_awaited()
-        monkeypatch.setattr(g, "_persist_extraction_signals", persist)
+        monkeypatch.setattr(g.latch, "persist", persist)
         await g.check_file_completion(_signal(), "labels", messages["labels"])
         start.assert_called_once()
     assert latch.rows["20260101"] == set(g.DATA_TYPES)
@@ -156,13 +156,13 @@ async def test_inflight_write_is_private_until_commit(latch: FakeLatchStore, mon
         await release.wait()
         await latch.persist(version, signals)
 
-    monkeypatch.setattr(g, "_persist_extraction_signals", pause_write)
+    monkeypatch.setattr(g.latch, "persist", pause_write)
     message = AsyncMock(spec=AbstractIncomingMessage)
     task = asyncio.create_task(g.check_file_completion(_signal(), "artists", message))
     try:
         await asyncio.wait_for(entered.wait(), timeout=1)
-        assert g.extraction_complete_signals == set()
-        assert g.extraction_complete_version is None
+        assert g.latch.signals == set()
+        assert g.latch.version is None
         message.ack.assert_not_awaited()
     finally:
         release.set()
@@ -174,13 +174,13 @@ async def test_inflight_write_is_private_until_commit(latch: FakeLatchStore, mon
 async def test_failed_version_change_preserves_committed_cache(latch: FakeLatchStore, monkeypatch: pytest.MonkeyPatch) -> None:
     await g.check_file_completion(_signal(), "artists", AsyncMock(spec=AbstractIncomingMessage))
     latch.rows["20260201"] = {"labels"}
-    monkeypatch.setattr(g, "_persist_extraction_signals", AsyncMock(side_effect=RuntimeError("write failed")))
+    monkeypatch.setattr(g.latch, "persist", AsyncMock(side_effect=RuntimeError("write failed")))
     message = AsyncMock(spec=AbstractIncomingMessage)
 
     await g.check_file_completion(_signal("20260201"), "masters", message)
 
-    assert g.extraction_complete_version == "20260101"
-    assert g.extraction_complete_signals == {"artists"}
+    assert g.latch.version == "20260101"
+    assert g.latch.signals == {"artists"}
     assert latch.rows["20260201"] == {"labels"}
     message.ack.assert_not_awaited()
     message.nack.assert_awaited_once_with(requeue=True)
@@ -191,7 +191,7 @@ async def test_duplicate_concurrent_deliveries_are_idempotent(latch: FakeLatchSt
     messages = [AsyncMock(spec=AbstractIncomingMessage) for _ in range(4)]
     with patch.object(g, "start_post_import_maintenance") as start:
         await asyncio.gather(*(g.check_file_completion(_signal(), "artists", message) for message in messages))
-    assert latch.rows["20260101"] == g.extraction_complete_signals == {"artists"}
+    assert latch.rows["20260101"] == g.latch.signals == {"artists"}
     assert all(message.ack.await_count == 1 for message in messages)
     start.assert_not_called()
 
@@ -234,13 +234,13 @@ async def test_restart_recovers_acked_signals(latch: FakeLatchStore) -> None:  #
         await g.check_file_completion(_signal(), data_type, AsyncMock(spec=AbstractIncomingMessage))
 
     # Simulate a container restart: process-local state is gone, Neo4j is not.
-    g.extraction_complete_signals = set()
-    g.extraction_complete_version = None
+    g.latch.signals = set()
+    g.latch.version = None
 
     with patch.object(g, "start_post_import_maintenance") as start:
         await g.check_file_completion(_signal(), "releases", AsyncMock(spec=AbstractIncomingMessage))
 
-    assert g.extraction_complete_signals == {"artists", "labels", "masters", "releases"}
+    assert g.latch.signals == {"artists", "labels", "masters", "releases"}
     start.assert_called_once()
 
 
@@ -249,8 +249,8 @@ async def test_partial_signals_still_defer(latch: FakeLatchStore) -> None:  # no
     """Recovering the latch must not fire maintenance early."""
     await g.check_file_completion(_signal(), "artists", AsyncMock(spec=AbstractIncomingMessage))
 
-    g.extraction_complete_signals = set()
-    g.extraction_complete_version = None
+    g.latch.signals = set()
+    g.latch.version = None
 
     with patch.object(g, "start_post_import_maintenance") as start:
         await g.check_file_completion(_signal(), "labels", AsyncMock(spec=AbstractIncomingMessage))
@@ -270,13 +270,13 @@ async def test_new_version_resets_the_latch(latch: FakeLatchStore) -> None:
         with patch.object(g, "start_post_import_maintenance"):
             await g.check_file_completion(_signal("20260101"), data_type, AsyncMock(spec=AbstractIncomingMessage))
 
-    assert g.extraction_complete_signals == set(g.DATA_TYPES)
+    assert g.latch.signals == set(g.DATA_TYPES)
 
     with patch.object(g, "start_post_import_maintenance") as start:
         await g.check_file_completion(_signal("20260201"), "artists", AsyncMock(spec=AbstractIncomingMessage))
 
     start.assert_not_called()
-    assert g.extraction_complete_signals == {"artists"}
+    assert g.latch.signals == {"artists"}
     assert latch.rows["20260201"] == {"artists"}
     assert latch.rows["20260101"] == set(g.DATA_TYPES)
 
@@ -291,10 +291,10 @@ async def test_latch_write_failure_requeues(monkeypatch: pytest.MonkeyPatch) -> 
     async def _boom(_version: str, _signals: set[str]) -> None:
         raise RuntimeError("Neo4j unavailable")
 
-    monkeypatch.setattr(g, "_load_extraction_signals", AsyncMock(return_value=set()))
-    monkeypatch.setattr(g, "_persist_extraction_signals", _boom)
-    monkeypatch.setattr(g, "extraction_complete_signals", set())
-    monkeypatch.setattr(g, "extraction_complete_version", None)
+    monkeypatch.setattr(g.latch, "load", AsyncMock(return_value=set()))
+    monkeypatch.setattr(g.latch, "persist", _boom)
+    monkeypatch.setattr(g.latch, "signals", set())
+    monkeypatch.setattr(g.latch, "version", None)
 
     message = AsyncMock(spec=AbstractIncomingMessage)
     handled = await g.check_file_completion(_signal(), "artists", message)
@@ -302,7 +302,7 @@ async def test_latch_write_failure_requeues(monkeypatch: pytest.MonkeyPatch) -> 
     assert handled is True
     message.nack.assert_awaited_once_with(requeue=True)
     message.ack.assert_not_called()
-    assert g.extraction_complete_signals == set()
+    assert g.latch.signals == set()
 
 
 @pytest.mark.asyncio
@@ -356,15 +356,15 @@ async def test_commit_failure_requeues_without_publishing_cache(monkeypatch: pyt
     driver = AsyncMock()
     driver.session = lambda **_kwargs: session_cm
     monkeypatch.setattr(g, "graph", driver)
-    monkeypatch.setattr(g, "_persist_extraction_signals", _REAL_PERSIST)
+    monkeypatch.setattr(g.latch, "persist", _REAL_PERSIST)
     message = AsyncMock(spec=AbstractIncomingMessage)
 
     await g.check_file_completion(_signal(), "artists", message)
 
     session.run.assert_awaited_once()
     session.run.return_value.consume.assert_awaited_once()
-    assert g.extraction_complete_signals == set()
-    assert g.extraction_complete_version is None
+    assert g.latch.signals == set()
+    assert g.latch.version is None
     message.ack.assert_not_awaited()
     message.nack.assert_awaited_once_with(requeue=True)
 

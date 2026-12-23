@@ -141,7 +141,7 @@ per `version`:
 
 Guarantees:
 
-- The stamp is written only after every sweep succeeded, under `extraction_latch_lock`
+- The stamp is written only after every sweep succeeded, under `ExtractionLatch.lock`
   and touching only `maintenance_*` properties (never `signals`). A stamp that cannot
   be written fails that attempt and is retried with the rest of the pass.
 - A failed pass records `maintenance_error` and **no** stamp. Shutdown records neither.
