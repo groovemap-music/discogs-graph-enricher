@@ -5,8 +5,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).parent.parent
-AUTOMATION_CI_REVISION = "8e00573c94eac5e4f9a5cad6b989b51f6572fde5"
-AUTOMATION_RELEASE_REVISION = "8e00573c94eac5e4f9a5cad6b989b51f6572fde5"
+PIN = r"[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+"
 PYTHON_LIBRARIES_REVISION = "a81314453ac6d72870d415567d0fac330e5a9278"
 
 
@@ -15,19 +14,32 @@ def _maintained_markdown() -> list[Path]:
 
 
 def test_reusable_workflows_are_immutably_pinned() -> None:
-    expected = {
-        "ci.yml": ("reusable-ci.yml", AUTOMATION_CI_REVISION),
-        "release.yml": ("reusable-release.yml", AUTOMATION_RELEASE_REVISION),
-    }
-    for name, (reusable_name, revision) in expected.items():
+    expected = {"ci.yml": "reusable-ci.yml", "release.yml": "reusable-release.yml"}
+    for name, reusable_name in expected.items():
         workflow = (ROOT / ".github" / "workflows" / name).read_text()
         refs = re.findall(
-            rf"uses: groovemap-music/automation/\.github/workflows/{reusable_name}@([^\s]+)",
+            rf"^    uses: groovemap-music/automation/\.github/workflows/{reusable_name}@({PIN})$",
             workflow,
+            re.MULTILINE,
         )
-        assert refs == [revision]
+        assert len(refs) == 1
         assert "groovemap-music/.github/" not in workflow
         assert "secrets: inherit" not in workflow
+
+
+def test_automation_pin_job_is_caller_owned_and_minimal() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    job = workflow.split("  automation-pin:\n", 1)[1].split("\n  required:", 1)[0]
+
+    assert "    name: Automation pin\n" in job
+    assert "    runs-on: ubuntu-24.04\n" in job
+    assert "    permissions:\n      contents: read\n" in job
+    assert "secrets" not in job
+    assert "persist-credentials: false" in job
+    assert re.findall(r"uses: (\S+)", job) == ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"]
+    assert "python3 -I scripts/check_automation_pin.py --remote" in job
+    assert "setup-command" not in job
+    assert "check-command" not in job
 
 
 def test_publication_hygiene_is_fetched_by_setup_and_run_offline_by_check() -> None:
@@ -48,8 +60,7 @@ def test_dependabot_pull_requests_run_the_ordinary_required_ci_graph() -> None:
     assert "schedule:" in workflow
     assert "workflow_dispatch:" in workflow
     jobs = workflow.split("jobs:\n", 1)[1]
-    assert len(re.findall(r"^  [a-zA-Z0-9_-]+:\s*$", jobs, re.MULTILINE)) == 1
-    assert "jobs:\n  required:" in workflow
+    assert re.findall(r"^  ([a-zA-Z0-9_-]+):\s*$", jobs, re.MULTILINE) == ["automation-pin", "required"]
     assert "github.actor" not in workflow.lower()
     assert "dependabot" not in workflow.lower()
     assert "fallback-command" not in workflow

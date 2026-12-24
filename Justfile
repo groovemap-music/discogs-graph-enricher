@@ -31,7 +31,10 @@ hygiene *args:
     #!/usr/bin/env bash
     set -euo pipefail
     set -- {{args}}
-    pin="$(cat .github/workflows/*.yml | sed -nE 's#^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*groovemap-music/automation/\.github/workflows/reusable-ci\.yml@([^[:space:]]+).*#\2#p' | sort -u)"
+    verify=()
+    # Before fetching any automation code, prove the pinned SHA is the commit its release tag names.
+    if [[ "${1:-}" == --fetch ]]; then verify=(--remote); fi
+    pin="$(python3 -I scripts/check_automation_pin.py ${verify[@]+"${verify[@]}"} --print reusable-ci.yml)"
     if [[ ! "$pin" =~ ^[0-9a-f]{40}$ ]]; then
       echo "ERROR .github/workflows/*.yml must pin reusable-ci.yml to exactly one full commit SHA" >&2
       exit 2
