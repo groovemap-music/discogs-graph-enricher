@@ -113,6 +113,22 @@ def test_backslash_and_carriage_return_are_errors(text: str) -> None:
         pin_check.parse_workflow("ci.yml", text)
 
 
+def test_bare_carriage_return_in_a_file_is_rejected_on_the_file_reading_path(tmp_path: Path) -> None:
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "a.yml").write_bytes(GOOD.replace("jobs:\n", "jobs:\r").encode("utf-8"))
+    with pytest.raises(pin_check.PinError, match="carriage returns"):
+        pin_check.collect(tmp_path)
+
+
+def test_file_that_is_not_utf8_still_fails(tmp_path: Path) -> None:
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "a.yml").write_bytes(GOOD.encode("utf-8") + b"# \xff\n")
+    with pytest.raises(UnicodeDecodeError):
+        pin_check.collect(tmp_path)
+
+
 def test_backslash_in_a_run_block_is_rejected_too() -> None:
     with pytest.raises(pin_check.PinError, match="backslash"):
         pin_check.parse_workflow("ci.yml", "    run: |\n      echo a \\\n      b\n")
