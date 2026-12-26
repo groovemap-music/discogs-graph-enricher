@@ -300,7 +300,7 @@ class TestFlushSpan:
     @pytest.mark.asyncio
     async def test_a_poison_batch_records_the_failed_outcome(self, spans: SpanCollector) -> None:
         processor = self._processor(AsyncMock(side_effect=ValueError("poison")))
-        processor._engine._policy = BatchConfig(batch_size=1000, max_poison_retries=1).runtime_policy()
+        processor._engine._policy = BatchConfig(batch_size=1, max_poison_retries=1).runtime_policy()
         await self._enqueue(processor, self._pending([None]))
         await processor.flush_queue("artists")
 

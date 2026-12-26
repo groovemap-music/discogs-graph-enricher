@@ -12,10 +12,13 @@ and its
   adaptive batch size, cancellation restoration, drain, and flush concurrency.
 - `Neo4jBatchProcessor` is the owner-hive adapter: it normalizes Discogs records and
   supplies Neo4j failure classification, telemetry, and projection policy to that engine.
-- `Neo4jBatchProjector` owns record-to-parameter projection and the Cypher executed
-  for artists, labels, masters, and releases.
-- `entity_projection` owns the equivalent single-record path used when
-  `NEO4J_BATCH_MODE=false`.
+- `batch_projection` owns record-to-parameter projection and the Cypher executed
+  for artists, labels, masters, and releases (`write_artists`, `write_labels`,
+  `write_masters`, `write_releases`); `Neo4jBatchProjector` runs them for a batch.
+- `entity_projection` is the single-record path used when `NEO4J_BATCH_MODE=false`. It
+  applies the same version gate and then calls the same `write_*` functions with a
+  one-record list, so both paths share one set of row builders and Cypher statements and
+  write the same graph.
 - The `database-schema` repository owns constraints and indexes. This repository's
   [media graph model](database-schema.md) and
   [company credits](company-credits.md) guides document only the projections it writes.
@@ -31,7 +34,13 @@ entity update.
 
 ## Correctness rules that also limit work
 
-1. A matching `sha256` skips an unchanged entity and its relationship projection.
+1. A matching `sha256` skips an unchanged entity and its relationship projection. A
+   copy whose `dump_version` is older than the node's (or that has none, when the node
+   has one) is skipped as well, and a batch keeps one copy per id, so an older copy
+   never overwrites a newer one. A node an older projection wrote (its
+   `projection_version` below the code's) is re-projected even when its hash matches,
+   so raising `PROJECTION_VERSION` costs one full re-projection on the next import. All
+   three checks ride on the same read as the hash.
 2. One driver transaction owns each projected batch; acknowledgement happens only
    after that transaction succeeds.
 3. Failed-record indexes returned by the projector let the coordinator acknowledge

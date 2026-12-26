@@ -141,7 +141,7 @@ per `version`:
 
 Guarantees:
 
-- The stamp is written only after every sweep succeeded, under `extraction_latch_lock`
+- The stamp is written only after every sweep succeeded, under `ExtractionLatch.lock`
   and touching only `maintenance_*` properties (never `signals`). A stamp that cannot
   be written fails that attempt and is retried with the rest of the pass.
 - A failed pass records `maintenance_error` and **no** stamp. Shutdown records neither.
@@ -202,26 +202,26 @@ trigger: there is no manual step. Bump `STATS_VERSION` whenever a sweep's output
 ### Deploying `STATS_VERSION` 1
 
 Deploy this after the Discogs load has finished. The refresh starts on its own right after
-the deploy and writes to Neo4j on lux:
+the deploy and writes to Neo4j on the production host:
 
-| | Estimate for lux | Basis |
+| | Estimate for the production host | Basis |
 | --- | --- | --- |
 | Refresh time | about 12 minutes, in the 10 to 15 minute range | 10,287 Artist pages at 61 ms, plus about 75 s for the HAS_STYLE edges |
 | Store growth | about 0.8 GB | 0.38 GB of edges and up to 0.42 GB on Artist |
 | Later passes | about 9 minutes added, less for unchanged data | 47 ms per Artist page, plus about 45 s for reading the edges |
 
-Reads were measured on lux (44 ms per Artist page across five sampled pages, and about 5.0M
+Reads were measured on the production host (44 ms per Artist page across five sampled pages, and about 5.0M
 edges from two 1% samples of 2.43M labels). Writes and store size were measured on a
-disposable Neo4j, so lux's write rate may differ:
+disposable Neo4j, so the production host's write rate may differ:
 
 - 75.3 bytes per `HAS_STYLE` edge (34.1 relationship, 41.2 property) and 41.2 bytes per
-  Artist, on 500,001 Artists with the same five properties as lux and 2,108,503 edges.
+  Artist, on 500,001 Artists with the same five properties as the production host and 2,108,503 edges.
 - 14 ms of writes per Artist page, 3 ms per checkpoint, and 15 µs per edge created. Reading
-  an unchanged edge adds 9 µs. On lux the Label page read itself costs 42% fewer db hits
+  an unchanged edge adds 9 µs. On the production host the Label page read itself costs 42% fewer db hits
   (6.38M to 3.67M across five sampled pages), which offsets part of that.
 
-The largest pages were proven on the same real Neo4j, with lux's 10-minute transaction
-timeout and a 512 MiB transaction-memory cap (lux has 3 GiB), at lux's real hub sizes. Neither
+The largest pages were proven on the same real Neo4j, with the production host's 10-minute transaction
+timeout and a 512 MiB transaction-memory cap (the production host has 3 GiB), at the production host's real hub sizes. Neither
 page needed a retry.
 
 | Page | Hub | Time | Peak transaction memory |

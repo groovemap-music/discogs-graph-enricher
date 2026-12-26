@@ -1,6 +1,6 @@
 """Resumable paged maintenance: bounded statements, checkpoints, resume, step failure.
 
-On lux every post-import attempt died with TransactionTimedOutClientConfiguration because
+On the production host every post-import attempt died with TransactionTimedOutClientConfiguration because
 the Genre/Style/Label stats and the Person credit counts were each ONE statement bounded
 by the whole graph. These tests pin the replacement shape: many short keyed pages, a
 checkpoint after each, resume without redoing a committed page, a smaller page after a
@@ -397,6 +397,7 @@ async def test_failed_step_is_named_does_not_skip_siblings_and_leaves_stamp_unse
         patch.object(g, "batch_processor", None),
         patch.object(g, "cleanup_all_stub_nodes", _step()),
         patch.object(g, "cleanup_sentinel_master", _step()),
+        patch.object(g, "mark_removed_records", AsyncMock(return_value=True)),
         patch.object(g, "compute_genre_style_stats", stats),
         patch.object(g, "compute_artist_stats", artist_stats),
         patch.object(g, "compute_person_credit_counts", credits),
@@ -425,6 +426,7 @@ async def test_a_raising_step_is_named_and_the_stamp_is_withheld() -> None:
         patch.object(g, "batch_processor", None),
         patch.object(g, "cleanup_all_stub_nodes", AsyncMock(side_effect=RuntimeError("kaput"))),
         patch.object(g, "cleanup_sentinel_master", _step()),
+        patch.object(g, "mark_removed_records", AsyncMock(return_value=True)),
         patch.object(g, "compute_genre_style_stats", _step()),
         patch.object(g, "compute_artist_stats", _step()),
         patch.object(g, "compute_person_credit_counts", _step()),
@@ -447,6 +449,7 @@ async def test_stamp_is_written_when_every_step_succeeds() -> None:
         patch.object(g, "batch_processor", None),
         patch.object(g, "cleanup_all_stub_nodes", _step()),
         patch.object(g, "cleanup_sentinel_master", _step()),
+        patch.object(g, "mark_removed_records", AsyncMock(return_value=True)),
         patch.object(g, "compute_genre_style_stats", _step()),
         patch.object(g, "compute_artist_stats", _step()),
         patch.object(g, "compute_person_credit_counts", _step()),
@@ -477,6 +480,7 @@ async def test_retry_after_a_failed_step_resumes_instead_of_restarting() -> None
         patch.object(g, "batch_processor", None),
         patch.object(g, "cleanup_all_stub_nodes", _step()),
         patch.object(g, "cleanup_sentinel_master", _step()),
+        patch.object(g, "mark_removed_records", AsyncMock(return_value=True)),
         patch.object(g, "_stamp_maintenance_success", stamp),
         patch.object(g, "POST_IMPORT_MAINTENANCE_RETRY_DELAY_SECONDS", 0.0),
         patch.object(g, "logger"),

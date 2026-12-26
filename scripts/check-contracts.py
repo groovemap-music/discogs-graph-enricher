@@ -1,6 +1,7 @@
 """Verify promoted contracts, generated binding, and immutable dependency pins."""
 
 import json
+import re
 import tomllib
 from hashlib import sha256
 from pathlib import Path
@@ -24,6 +25,13 @@ with (ROOT / "pyproject.toml").open("rb") as source:
     pyproject = tomllib.load(source)
 
 assert digest(ROOT / "contracts/catalog-events/v1/contract.json") == catalog_source["contract_sha256"]
+# The contract names its event schema and pins its digest; the schema is promoted with it.
+catalog_contract = json.loads((ROOT / "contracts/catalog-events/v1/contract.json").read_text())
+event_schema = ROOT / "contracts/catalog-events/v1" / catalog_contract["event_schema"]
+assert event_schema.is_file(), f"{event_schema.relative_to(ROOT)} is named by the contract but not promoted"
+assert digest(event_schema) == catalog_contract["event_schema_sha256"], (
+    f"{event_schema.relative_to(ROOT)} differs from the event_schema_sha256 contract.json pins"
+)
 assert digest(ROOT / "graphinator/catalog_contract.py") == catalog_source["binding_sha256"]
 assert digest(ROOT / "contracts/persistence/v1/compatibility.json") == persistence_source["contract_sha256"]
 assert compatibility["contract"] == "groovemap.persistence"
@@ -45,3 +53,21 @@ assert consumer == label_placeholders["constants"], (
     f"{label_placeholders['consumer_module']} carries placeholder-label constants that differ from catalog-api's "
     f"at {label_placeholders['producer_commit']}: {consumer} != {label_placeholders['constants']}"
 )
+
+# The startup constraint check lists exactly the key constraints promoted from database-schema.
+from graphinator.schema_check import REQUIRED_KEY_CONSTRAINTS  # noqa: E402
+
+
+neo4j_schema = json.loads((ROOT / "contracts/neo4j-schema/v1/constraints.json").read_text())
+assert neo4j_schema["contract"] == "groovemap.neo4j-key-constraints"
+assert neo4j_schema["producer_repository"] == "https://github.com/groovemap-music/database-schema"
+assert len(neo4j_schema["producer_commit"]) == 40
+assert set(neo4j_schema["producer_commit"]) <= set("0123456789abcdef")
+assert [(c["name"], c["label"], c["property"]) for c in neo4j_schema["constraints"]] == list(REQUIRED_KEY_CONSTRAINTS), (
+    "graphinator/schema_check.py REQUIRED_KEY_CONSTRAINTS differs from contracts/neo4j-schema/v1/constraints.json"
+)
+for constraint in neo4j_schema["constraints"]:
+    shape = re.fullmatch(r"CREATE CONSTRAINT (\w+) IF NOT EXISTS FOR \((\w+):(\w+)\) REQUIRE (\w+)\.(\w+) IS UNIQUE", constraint["statement"])
+    assert shape, f"{constraint['name']}: statement is not a single-property uniqueness constraint"
+    name, alias, label, ref, prop = shape.groups()
+    assert (name, label, prop) == (constraint["name"], constraint["label"], constraint["property"]) and alias == ref, constraint["name"]

@@ -24,6 +24,7 @@ def _isolated_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("NEO4J_HOST", "localhost")
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", "password")
+    monkeypatch.setenv("NEO4J_BATCH_MODE", "false")
     monkeypatch.setattr(gm, "shutdown_requested", False)
     with (
         patch.object(gm, "setup_logging"),
@@ -31,7 +32,6 @@ def _isolated_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         patch.object(gm, "shutdown_telemetry") as mock_shutdown_telemetry,
         patch.object(gm.signal, "signal"),
         patch.object(gm, "HealthServer"),
-        patch.object(gm, "BATCH_MODE", False),
     ):
         yield
         # Telemetry must be flushed on every exit path, failure or not.
@@ -70,6 +70,14 @@ class TestStartupGiveUpExitsOne:
     def test_invalid_health_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HEALTH_PORT", "abc")
         assert _run_cli() == 1
+
+    @pytest.mark.parametrize("value", ["maybe", "ture", "2", "enabled"])
+    def test_unrecognised_batch_mode_refuses_to_start(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+        """A NEO4J_BATCH_MODE typo stops startup before Neo4j is touched; it does not silently pick a write path."""
+        monkeypatch.setenv("NEO4J_BATCH_MODE", value)
+        with patch.object(gm, "AsyncResilientNeo4jDriver") as driver:
+            assert _run_cli() == 1
+        driver.assert_not_called()
 
     def test_neo4j_unreachable(self) -> None:
         driver = MagicMock()

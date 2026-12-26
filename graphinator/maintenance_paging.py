@@ -7,10 +7,10 @@ Cypher statement each (``CALL { } IN TRANSACTIONS``). ``IN TRANSACTIONS`` commit
 inner work in chunks, but the statement as a whole is still ONE query on ONE outer
 transaction, so the server's ``db.transaction.timeout`` bounded the entire sweep. It is
 set on the server in ``deployment/docker-compose*.yml`` (``120s`` base file, ``600s``
-production overlay, which lux runs); nothing in this repo or ``python-libraries`` sets a
+production overlay, which the production host runs); nothing in this repo or ``python-libraries`` sets a
 client-side transaction timeout.
 
-Measured on the real graph on lux (600s limit), the old single statements took: Genre
+Measured on the real graph on the production host (600s limit), the old single statements took: Genre
 2m16s, Style about 9m35s (close to the limit), Label 2m12s (7.3M properties set), and
 Person credit counts hit the limit at exactly 600s on both attempts
 (``Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration``). So Person is

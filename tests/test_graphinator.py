@@ -13,6 +13,7 @@ from aio_pika.abc import AbstractIncomingMessage
 from meteorjson import dumps
 
 from graphinator import telemetry as gm_telemetry
+from graphinator.batch_projection import PRUNE_RELEASE_EDGES_CYPHER
 from graphinator.graphinator import (
     StartupError,
     compute_genre_style_stats,
@@ -22,6 +23,7 @@ from graphinator.graphinator import (
     on_master_message,
     on_release_message,
 )
+from graphinator.record_version import PROJECTION_VERSION
 
 
 async def _await_post_import_maintenance() -> bool | None:
@@ -141,7 +143,7 @@ class TestOnArtistMessage:
 
         async def mock_tx_func(func: Any) -> Any:
             # Return existing artist with same hash
-            mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_artist_data["sha256"]})
+            mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_artist_data["sha256"], "projection": PROJECTION_VERSION})
             return await func(mock_tx)
 
         mock_session.execute_write.side_effect = mock_tx_func
@@ -609,6 +611,8 @@ class TestGetHealthData:
         current_time = time.time()
         with (
             patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
             patch("graphinator.graphinator.current_progress", 0.75),
             patch(
                 "graphinator.graphinator.message_counts",
@@ -640,7 +644,7 @@ class TestGetHealthData:
             assert result["message_counts"]["artists"] == 100
 
     def test_health_data_starting_status(self) -> None:
-        """Test health data shows 'starting' during initialization (no graph, no consumers, no messages)."""
+        """Health says 'starting' before main() has verified Neo4j, with nothing consumed yet."""
         with (
             patch("graphinator.graphinator.graph", None),
             patch("graphinator.graphinator.consumer_tags", {}),
@@ -655,24 +659,7 @@ class TestGetHealthData:
 
             assert result["status"] == "starting"
             assert result["service"] == "discogs-graph-enricher"
-            assert result["current_task"] == "Initializing Neo4j connection"
-
-    def test_health_data_unhealthy_when_graph_lost(self) -> None:
-        """Test health data shows 'unhealthy' when graph connection lost after processing started."""
-        with (
-            patch("graphinator.graphinator.graph", None),
-            patch("graphinator.graphinator.consumer_tags", {"artists": "consumer-1"}),
-            patch(
-                "graphinator.graphinator.message_counts",
-                {"artists": 100, "labels": 0, "masters": 0, "releases": 0},
-            ),
-        ):
-            from graphinator.graphinator import get_health_data
-
-            result = get_health_data()
-
-            assert result["status"] == "unhealthy"
-            assert result["service"] == "discogs-graph-enricher"
+            assert result["current_task"] == "Verifying Neo4j connection"
 
     def test_idle_status_with_active_consumers(self) -> None:
         """Test health data shows idle status when consumers active but no recent messages."""
@@ -681,6 +668,8 @@ class TestGetHealthData:
         current_time = time.time()
         with (
             patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
             patch("graphinator.graphinator.current_progress", 0.0),
             patch(
                 "graphinator.graphinator.message_counts",
@@ -714,6 +703,8 @@ class TestGetHealthData:
         current_time = time.time()
         with (
             patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
             patch("graphinator.graphinator.current_progress", 0.0),
             patch(
                 "graphinator.graphinator.message_counts",
@@ -991,8 +982,8 @@ class TestCheckFileCompletion:
             patch("graphinator.graphinator.queues", {"artists": mock_queue}),
             patch("graphinator.graphinator.CONSUMER_CANCEL_DELAY", 300),
             patch("graphinator.graphinator.schedule_consumer_cancellation", new=AsyncMock()) as mock_schedule,
-            patch("graphinator.graphinator._persist_extraction_signals", new=AsyncMock()),
-            patch("graphinator.graphinator.extraction_complete_signals", set()),
+            patch("graphinator.graphinator.latch.persist", new=AsyncMock()),
+            patch("graphinator.graphinator.latch.signals", set()),
         ):
             result = await check_file_completion(completion_data, "artists", mock_message)
 
@@ -1061,7 +1052,7 @@ class TestCheckFileCompletion:
         graphinator.graphinator.batch_processor = None
         graphinator.graphinator.graph = mock_driver
         # All other types already signalled; this releases signal is the last.
-        graphinator.graphinator.extraction_complete_signals = {"artists", "labels", "masters"}
+        graphinator.graphinator.latch.signals = {"artists", "labels", "masters"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1220,6 +1211,7 @@ class TestCheckFileCompletionComputeGenreStyleStats:
 
     @pytest.mark.asyncio
     @patch("graphinator.graphinator.cleanup_sentinel_master", new=AsyncMock(return_value=True))
+    @patch("graphinator.graphinator.mark_removed_records", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_artist_stats", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_person_credit_counts", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_genre_style_stats", new_callable=AsyncMock)
@@ -1238,7 +1230,7 @@ class TestCheckFileCompletionComputeGenreStyleStats:
         mock_driver = AsyncMock()
         graphinator.graphinator.graph = mock_driver
         # releases is the final signal — the other three already arrived.
-        graphinator.graphinator.extraction_complete_signals = {"artists", "labels", "masters"}
+        graphinator.graphinator.latch.signals = {"artists", "labels", "masters"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1273,7 +1265,7 @@ class TestCheckFileCompletionComputeGenreStyleStats:
         mock_driver = AsyncMock()
         graphinator.graphinator.graph = mock_driver
         # Fresh run: only this artists signal has arrived so far.
-        graphinator.graphinator.extraction_complete_signals = set()
+        graphinator.graphinator.latch.signals = set()
 
         from graphinator.graphinator import check_file_completion
 
@@ -1318,7 +1310,7 @@ class TestCheckFileCompletionMaintenanceFailure:
 
         graphinator.graphinator.batch_processor = None
         graphinator.graphinator.graph = AsyncMock()
-        graphinator.graphinator.extraction_complete_signals = {"artists", "labels", "masters"}
+        graphinator.graphinator.latch.signals = {"artists", "labels", "masters"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1331,6 +1323,7 @@ class TestCheckFileCompletionMaintenanceFailure:
 
     @pytest.mark.asyncio
     @patch("graphinator.graphinator.cleanup_sentinel_master", new=AsyncMock(return_value=True))
+    @patch("graphinator.graphinator.mark_removed_records", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_artist_stats", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_person_credit_counts", new=AsyncMock(return_value=True))
     @patch("graphinator.graphinator.compute_genre_style_stats", new_callable=AsyncMock)
@@ -1346,7 +1339,7 @@ class TestCheckFileCompletionMaintenanceFailure:
 
         graphinator.graphinator.batch_processor = None
         graphinator.graphinator.graph = AsyncMock()
-        graphinator.graphinator.extraction_complete_signals = {"artists", "labels", "masters"}
+        graphinator.graphinator.latch.signals = {"artists", "labels", "masters"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1379,7 +1372,7 @@ class TestCheckFileCompletionMaintenanceFailure:
         graphinator.graphinator.batch_processor = None
         graphinator.graphinator.graph = AsyncMock()
         # artists is the final signal — cleanup runs for all labels and fails.
-        graphinator.graphinator.extraction_complete_signals = {"labels", "masters", "releases"}
+        graphinator.graphinator.latch.signals = {"labels", "masters", "releases"}
 
         from graphinator.graphinator import check_file_completion
 
@@ -1560,7 +1553,7 @@ class TestLabelTransactionLogic:
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
         # Return existing hash that matches
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_label_data["sha256"]})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_label_data["sha256"], "projection": PROJECTION_VERSION})
 
         # When execute_write is called, execute the transaction function
         async def execute_tx(tx_func: Any) -> Any:
@@ -1617,9 +1610,10 @@ class TestLabelTransactionLogic:
         # Should have multiple cypher calls:
         # 1. Hash check
         # 2. Create/update label node
-        # 3. Parent relationship
-        # 4. Sublabels relationships
-        assert mock_tx.run.call_count == 4
+        # 3. Prune the parent and sublabel edges no longer listed
+        # 4. Parent relationship
+        # 5. Sublabels relationships
+        assert mock_tx.run.call_count == 6
         mock_message.ack.assert_called_once()
 
     @pytest.mark.asyncio
@@ -1715,7 +1709,7 @@ class TestMasterTransactionLogic:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_master_data["sha256"]})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_master_data["sha256"], "projection": PROJECTION_VERSION})
 
         async def execute_tx(tx_func: Any) -> Any:
             return await tx_func(mock_tx)
@@ -1769,17 +1763,17 @@ class TestMasterTransactionLogic:
         ):
             await on_master_message(mock_message)
 
-        # Should have multiple cypher calls:
+        # The single-record path runs the batch path's statements for a one-record batch:
         # 1. Hash check
         # 2. Create master node
-        # 3. Artist relationships
-        # 4. Genre relationships
-        # 5. Style relationships
+        # 3-5. Three prune queries (BY/Genre-IS/Style-IS) that drop associations the
+        #      record's new version no longer asserts before the additive MERGEs
+        # 6. Artist relationships
+        # 7-8. Genre nodes, then genre relationships
+        # 9-10. Style nodes, then style relationships
         # No genre-style (PART_OF) connection: multiple genres make the style-belongs-to
         # -genre assertion ambiguous, so it is skipped.
-        # Plus 3 prune queries (BY/Genre-IS/Style-IS) that drop associations the record's
-        # new version no longer asserts before the additive MERGEs.
-        assert mock_tx.run.call_count == 8
+        assert mock_tx.run.call_count == 10
         mock_message.ack.assert_called_once()
 
     @pytest.mark.asyncio
@@ -1836,7 +1830,7 @@ class TestReleaseTransactionLogic:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_release_data["sha256"]})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_release_data["sha256"], "projection": PROJECTION_VERSION})
 
         async def execute_tx(tx_func: Any) -> Any:
             return await tx_func(mock_tx)
@@ -1891,21 +1885,22 @@ class TestReleaseTransactionLogic:
         ):
             await on_release_message(mock_message)
 
-        # Should have multiple cypher calls for all relationships
+        # The single-record path runs the batch path's statements for a one-record batch:
         # 1. Hash check
         # 2. Create release node
-        # 3. Artist relationships
-        # 4. Label relationships
-        # 5. Master relationship
-        # 6. Genre relationships
-        # 7. Style relationships
-        # 8. Genre-style connections
-        # ...plus 5 prune queries (BY/ON/DERIVED_FROM/Genre-IS/Style-IS) that drop
-        # associations the record's new version no longer asserts,
-        # plus the ISSUED_ON prune, which runs for every release (gm-…-sq6.2). This
-        # record carries no media, so no Medium MERGE follows it. The CREDITED_ON prune
-        # also runs for every release, so a credit Discogs removed stops counting.
-        assert mock_tx.run.call_count == 15
+        # 3. One prune (BY/ON/DERIVED_FROM/Genre-IS/Style-IS) that drops associations the
+        #    record's new version no longer asserts
+        # 4. Artist relationships
+        # 5. Label relationships
+        # 6. Master relationship
+        # 7-8. Genre nodes, then genre relationships
+        # 9-10. Style nodes, then style relationships
+        # 11. Genre-style connections
+        # 12. The ISSUED_ON prune, which runs for every release (gm-…-sq6.2). This record
+        #     carries no media, so no Medium MERGE follows it.
+        # 13. The CREDITED_ON prune, which also runs for every release, so a credit
+        #     Discogs removed stops counting.
+        assert mock_tx.run.call_count == 13
         mock_message.ack.assert_called_once()
 
     @pytest.mark.asyncio
@@ -2030,12 +2025,12 @@ class TestReleaseTransactionLogic:
         # 2. Create release node
         # 3. Person CREDITED_ON relationships
         # 4. Person SAME_AS relationships (for Bob Ludwig who has artist_id)
-        # ...plus the 5 release prune queries, which run even when
-        # the record asserts no artists/labels/master/genres/styles — that is exactly the
-        # "every association was removed" case, and the ISSUED_ON prune, which runs on the
-        # same terms (gm-…-sq6.2). No media on this record means no Medium MERGE.
+        # ...plus the one release prune query, which runs even when the record asserts
+        # no artists/labels/master/genres/styles — that is exactly the "every association
+        # was removed" case, and the ISSUED_ON prune, which runs on the same terms
+        # (gm-…-sq6.2). No media on this record means no Medium MERGE.
         # ...plus the CREDITED_ON prune, ahead of the credit MERGE.
-        assert mock_tx.run.call_count == 11
+        assert mock_tx.run.call_count == 7
         mock_message.ack.assert_called_once()
 
         # Verify credits cypher was called with correct data
@@ -2128,6 +2123,7 @@ class TestMasterMessageErrorHandling:
         return {
             "id": "12345",
             "title": "Test Master",
+            "sha256": "test_hash",
             "artists": [{"id": "1", "name": "Artist 1"}],
             "genres": ["Rock"],
             "styles": ["Alternative"],
@@ -2609,7 +2605,7 @@ class TestLabelTransactionEdgeCases:
 
         # Normalization filters out parentLabel without ID; no SUBLABEL_OF created
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("SUBLABEL_OF" in c for c in calls)
+        assert not any("SUBLABEL_OF" in c and "MERGE" in c for c in calls)
 
     @pytest.mark.asyncio
     @patch("graphinator.graphinator.shutdown_requested", False)
@@ -2662,6 +2658,7 @@ class TestReleaseMessageErrorHandling:
         sample_release_data = {
             "id": "123",
             "title": "Test Release",
+            "sha256": "test_hash",
             "artists": [{"id": "1", "name": "Artist 1"}],
         }
 
@@ -2766,7 +2763,11 @@ class TestGetHealthDataStuckState:
 
         from graphinator.graphinator import get_health_data
 
-        with patch("graphinator.graphinator.graph", MagicMock()):
+        with (
+            patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
+        ):
             result = get_health_data()
 
         assert result["status"] == "unhealthy"
@@ -2783,9 +2784,12 @@ class TestGetHealthDataStuckState:
 
         from graphinator.graphinator import get_health_data
 
-        # With graph None and is_stuck True, status goes to unhealthy via the graph-is-None path
-        # but with graph not None, is_stuck causes both active_task and status = "unhealthy"
-        with patch("graphinator.graphinator.graph", MagicMock()):
+        # With startup verified, is_stuck sets both active_task and status = "unhealthy"
+        with (
+            patch("graphinator.graphinator.graph", MagicMock()),
+            patch("graphinator.graphinator.neo4j_verified", True),
+            patch("graphinator.graphinator.rabbitmq_verified", True),
+        ):
             result = get_health_data()
 
         assert result["current_task"] == "STUCK - consumers died, awaiting recovery"
@@ -3024,7 +3028,7 @@ class TestProcessArtistEdgeCases:
         result = await process_artist(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("MEMBER_OF" in c for c in calls)
+        assert not any("MEMBER_OF" in c and "MERGE" in c for c in calls)
 
     @pytest.mark.asyncio
     async def test_group_with_id_creates_relationship(self) -> None:
@@ -3066,7 +3070,7 @@ class TestProcessArtistEdgeCases:
         result = await process_artist(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("MEMBER_OF" in c for c in calls)
+        assert not any("MEMBER_OF" in c and "MERGE" in c for c in calls)
 
     @pytest.mark.asyncio
     async def test_alias_with_id_creates_relationship(self) -> None:
@@ -3108,7 +3112,7 @@ class TestProcessArtistEdgeCases:
         result = await process_artist(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("ALIAS_OF" in c for c in calls)
+        assert not any("ALIAS_OF" in c and "MERGE" in c for c in calls)
 
 
 class TestProcessLabelEdgeCases:
@@ -3133,7 +3137,7 @@ class TestProcessLabelEdgeCases:
         result = await process_label(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("SUBLABEL_OF" in c for c in calls)
+        assert not any("SUBLABEL_OF" in c and "MERGE" in c for c in calls)
 
     @pytest.mark.asyncio
     async def test_parent_label_without_id_skipped(self) -> None:
@@ -3154,7 +3158,7 @@ class TestProcessLabelEdgeCases:
         result = await process_label(mock_tx, record)
         assert result is True
         calls = [str(c) for c in mock_tx.run.call_args_list]
-        assert not any("SUBLABEL_OF" in c for c in calls)
+        assert not any("SUBLABEL_OF" in c and "MERGE" in c for c in calls)
 
 
 class TestProcessMasterEdgeCases:
@@ -3283,7 +3287,7 @@ class TestNonBatchStaleEdgePruning:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "oldhash"})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "oldhash", "projection": PROJECTION_VERSION})
 
         record = {
             "id": "release-1",
@@ -3298,11 +3302,11 @@ class TestNonBatchStaleEdgePruning:
 
         assert await process_release(mock_tx, record) is True
 
-        assert self._prunes(mock_tx, "IS", "Genre")[0]["keep"] == ["Jazz"]
-        assert self._prunes(mock_tx, "IS", "Style")[0]["keep"] == ["Bebop"]
-        assert self._prunes(mock_tx, "BY", "Artist")[0]["keep"] == ["A1"]
-        assert self._prunes(mock_tx, "ON", "Label")[0]["keep"] == ["L1"]
-        assert self._prunes(mock_tx, "DERIVED_FROM", "Master")[0]["keep"] == ["M1"]
+        # The release prune is one statement over all five managed edge types, with a keep-list per type.
+        (prune,) = [call.kwargs for call in mock_tx.run.call_args_list if call.args[0] == PRUNE_RELEASE_EDGES_CYPHER]
+        assert prune["records"] == [
+            {"key": "release-1", "artists": ["A1"], "labels": ["L1"], "masters": ["M1"], "genres": ["Jazz"], "styles": ["Bebop"]}
+        ]
 
     @pytest.mark.asyncio
     async def test_master_prunes_dropped_associations(self) -> None:
@@ -3310,7 +3314,7 @@ class TestNonBatchStaleEdgePruning:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "oldhash"})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "oldhash", "projection": PROJECTION_VERSION})
 
         record = {
             "id": "master-1",
@@ -3322,9 +3326,9 @@ class TestNonBatchStaleEdgePruning:
 
         assert await process_master(mock_tx, record) is True
 
-        assert self._prunes(mock_tx, "IS", "Genre")[0]["keep"] == ["Jazz"]
+        assert self._prunes(mock_tx, "IS", "Genre")[0]["records"] == [{"key": "master-1", "keep": ["Jazz"]}]
         # Every style was dropped — the empty keep-list is what removes those edges.
-        assert self._prunes(mock_tx, "IS", "Style")[0]["keep"] == []
+        assert self._prunes(mock_tx, "IS", "Style")[0]["records"] == [{"key": "master-1", "keep": []}]
 
     @pytest.mark.asyncio
     async def test_unchanged_record_is_not_pruned(self) -> None:
@@ -3334,7 +3338,7 @@ class TestNonBatchStaleEdgePruning:
 
         mock_tx = MagicMock()
         mock_tx.run = AsyncMock()
-        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "samehash"})
+        mock_tx.run.return_value.single = AsyncMock(return_value={"hash": "samehash", "projection": PROJECTION_VERSION})
 
         assert await process_release(mock_tx, {"id": "r1", "sha256": "samehash", "genres": ["Rock"]}) is False
         assert not [c for c in mock_tx.run.call_args_list if "DELETE rel" in c.args[0]]
@@ -3470,6 +3474,7 @@ class TestMainBatchProcessorFlushError:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = False
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()
@@ -3596,6 +3601,7 @@ class TestMainNeo4jCloseError:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = False
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()
@@ -3722,6 +3728,7 @@ class TestMainAmqpConnectionNone:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = False
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()
@@ -4324,6 +4331,7 @@ class TestMainAmqpRetryExhausted:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = False
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()
@@ -4617,7 +4625,7 @@ class TestStubCleanupBatchAndOrdering:
         """No cleanup until every type signals extraction_complete."""
         import graphinator.graphinator as g
 
-        g.extraction_complete_signals = set()
+        g.latch.signals = set()
         graph_mock, _ = self._make_graph_mock()
         called: list[str] = []
 
@@ -4658,7 +4666,7 @@ class TestStubCleanupBatchAndOrdering:
             await _await_post_import_maintenance()
             assert called == ["cleanup", "stats"]
 
-        g.extraction_complete_signals = set()
+        g.latch.signals = set()
 
     @pytest.mark.asyncio
     async def test_final_signal_acks_and_retries_in_task_when_maintenance_fails(self) -> None:
@@ -4671,7 +4679,7 @@ class TestStubCleanupBatchAndOrdering:
         """
         import graphinator.graphinator as g
 
-        g.extraction_complete_signals = {"artists", "labels", "masters"}
+        g.latch.signals = {"artists", "labels", "masters"}
         graph_mock, _ = self._make_graph_mock()
         attempts = {"n": 0}
 
@@ -4702,9 +4710,9 @@ class TestStubCleanupBatchAndOrdering:
         # The retry that the nack used to provide now lives in the task.
         assert attempts["n"] == g.POST_IMPORT_MAINTENANCE_MAX_ATTEMPTS
         # Idempotent latch retained so a redelivered signal re-triggers cleanly.
-        assert "releases" in g.extraction_complete_signals
+        assert "releases" in g.latch.signals
 
-        g.extraction_complete_signals = set()
+        g.latch.signals = set()
 
 
 class TestMaintenanceUnderMemoryPressure:
@@ -4969,7 +4977,7 @@ class TestTelemetry:
         async def mock_tx_func(func: Any) -> Any:
             mock_tx = MagicMock()
             mock_tx.run = AsyncMock()
-            mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_artist_data["sha256"]})
+            mock_tx.run.return_value.single = AsyncMock(return_value={"hash": sample_artist_data["sha256"], "projection": PROJECTION_VERSION})
             return await func(mock_tx)
 
         mock_session.execute_write.side_effect = mock_tx_func
@@ -4994,6 +5002,21 @@ class TestTelemetry:
 
         [consumed_attrs] = collector.attributes(gm_telemetry.MESSAGING_CONSUMED_MESSAGES)
         assert consumed_attrs["error.type"] == "MissingIdError"
+
+    @pytest.mark.asyncio
+    @patch("graphinator.graphinator.shutdown_requested", False)
+    async def test_malformed_dump_version_is_dead_lettered_before_any_write(self, collector: Any) -> None:
+        mock_message = AsyncMock(spec=AbstractIncomingMessage)
+        mock_message.body = json.dumps({"id": "1", "name": "A", "sha256": "h", "dump_version": "2026-12-01"}).encode()
+        driver = MagicMock()
+
+        with patch("graphinator.graphinator.graph", driver):
+            await on_artist_message(mock_message)
+
+        mock_message.nack.assert_awaited_once_with(requeue=False)
+        driver.session.assert_not_called()
+        [consumed_attrs] = collector.attributes(gm_telemetry.MESSAGING_CONSUMED_MESSAGES)
+        assert consumed_attrs["error.type"] == "InvalidDumpVersionError"
 
     @pytest.mark.asyncio
     @patch("graphinator.graphinator.shutdown_requested", False)
@@ -5289,6 +5312,7 @@ class TestMainBuildsTheBatchConfig:
         mock_config.neo4j_username = "neo4j"
         mock_config.neo4j_password = "password"
         mock_config.amqp_connection = "amqp://guest:guest@localhost/"
+        mock_config.batch_mode = True
         mock_from_env.return_value = mock_config
 
         mock_neo4j_instance = MagicMock()

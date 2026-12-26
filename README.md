@@ -23,12 +23,22 @@ mise install          # pinned Python, uv, just, gitleaks
 just setup            # install locked dependencies
 just check            # full local gate; needs no RabbitMQ or Neo4j
 
-# Run the consumer against a reachable RabbitMQ and Neo4j
+# Initialize Neo4j once with the pinned database-schema (see below), then run the consumer
+# against a reachable RabbitMQ and that Neo4j
 RABBITMQ_HOST=localhost NEO4J_HOST=localhost \
   NEO4J_USERNAME=neo4j NEO4J_PASSWORD=groovemap \
   uv run discogs-graph-enricher
 curl http://localhost:8001/health
 ```
+
+The service does not create Neo4j schema. Before the first start, run the
+[`database-schema`](https://github.com/groovemap-music/database-schema) initializer (its
+`database-schema` command) against the same Neo4j. At startup the service checks that the key
+uniqueness constraints its `MERGE`s rely on exist (`Artist`, `Label`, `Master`, `Release`, `Medium`,
+`Company` on `id`; `Genre`, `Style`, `MediaFamily`, `Person` on `name`) and exits with
+`Neo4j schema incomplete: missing ...` naming any that do not. Without them, concurrent flushes could create
+duplicate nodes. The pinned list is in
+[`contracts/neo4j-schema/v1/constraints.json`](contracts/neo4j-schema/v1/constraints.json).
 
 `NEO4J_HOST`, `NEO4J_USERNAME`, and `NEO4J_PASSWORD` are required. RabbitMQ defaults to
 host `rabbitmq`, port `5672`, user `groovemap`, and password `groovemap`; override the
@@ -44,10 +54,25 @@ rabbitmqctl set_permissions -p / groovemap ".*" ".*" ".*"
 See the
 [configuration reference](graphinator/README.md#configuration) for all settings.
 
+### See it work
+
+```bash
+just demo             # needs Docker and the pinned neo4j and rabbitmq images
+```
+
+`just demo` starts a throwaway Neo4j and RabbitMQ (the images `just test-integration` pins, on
+loopback only, removed on exit), applies the pinned schema, runs the service, publishes the
+`groovemap.catalog-events` contract's fixture events (an artist, label, master and release, each
+followed by its `file_complete`), and prints the node counts by label and what the fixture release
+links to. The events normally come from `discogs-ingestion`; this stands in for it.
+
 ## Inputs and outputs
 
 The service consumes the `artists`, `labels`, `masters`, and `releases` queues from
 the promoted [`groovemap.catalog-events` v1 contract](contracts/catalog-events/v1/contract.json).
+Each data event must match the contract's promoted
+[event schema](contracts/catalog-events/v1/schemas/event.schema.json), which requires
+`id` and `sha256`; a record missing either is dead-lettered.
 It also handles `file_complete` and `extraction_complete` control messages. Exchange
 and queue names are generated from that contract rather than duplicated in application
 code.
@@ -57,6 +82,20 @@ Neo4j writes follow the promoted
 Record hashes make repeated deliveries idempotent. Once every queue has reported
 completion for the same extraction version, the service flushes pending batches,
 removes unresolved stub nodes, and refreshes aggregate graph statistics.
+
+### Records Discogs removes are marked, not deleted
+
+Nothing is ever deleted for being absent from a dump. Every record the service receives,
+including ones the hash check skips, gets `last_seen_dump` set to its dump version. When a
+dump is complete (all four `extraction_complete` signals arrived and the queues drained),
+post-import maintenance sets `removed_from_discogs = true` and `removed_in_dump` on written
+nodes last seen in an older dump. A partial or failed dump never marks anything, and a record
+that returns in a later dump has the mark cleared. Nodes the dump did not stamp (no
+`dump_version`) are never marked.
+
+Readers must filter on `removed_from_discogs`: that follow-up is theirs, and until it is done
+marked nodes still appear in queries, and merged or deleted releases still count in every
+statistic.
 
 ### Retained technical identifiers
 
@@ -88,7 +127,11 @@ catalog.
 
 - Transient Neo4j failures are retried with bounded backoff, and a record that keeps
   failing reaches the dead-letter queue at a stated bound.
-- Poison records are isolated so healthy records in the same batch can complete.
+- A record Neo4j refuses is isolated: each failed write halves the batch, down to the one
+  failing record, and only that record is dead-lettered. The healthy records in the same
+  batch are written and acknowledged. See
+  [replaying a dead-letter queue](docs/database-resilience.md#replaying-a-dead-letter-queue)
+  for getting dead letters back once the cause is fixed.
 - Shutdown first cancels consumers, then drains or safely re-enqueues in-flight work;
   a delivery is never negatively acknowledged while its consumer is still subscribed.
 - Pending batch writes are drained before the Neo4j driver closes. Detached
@@ -146,8 +189,12 @@ and its data on exit. CI invokes this explicit integration tier on pull requests
 deployment checks remain separate. See the
 [service reference](graphinator/README.md) for configuration and the graph data model.
 
-Cross-repository dependency access uses a narrowly installed GitHub App and a short-lived
-token; personal access tokens are not accepted.
+Every repository the build fetches is public: `groovemap-music/python-libraries` (the
+`groovemap-runtime` dependency) and `groovemap-music/automation` (the pinned CI workflows
+and publication-hygiene script). Installing, building, and checking this service need no
+GitHub credentials, and CI passes none for dependencies. The token rule applies to CI only:
+if CI ever has to read a private cross-repository dependency, it authenticates with a
+narrowly installed GitHub App and a short-lived token, never a personal access token.
 
 ## Contracts
 

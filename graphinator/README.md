@@ -17,7 +17,7 @@ The `discogs-graph-enricher` service:
 - Creates nodes and relationships in Neo4j graph database
 - Models complex music industry relationships
 - Implements efficient batch processing
-- Provides deduplication using SHA256 hashes
+- Provides deduplication using SHA256 hashes, and never lets an older copy of a record overwrite a newer one
 
 ```mermaid
 flowchart TD
@@ -95,7 +95,7 @@ OTEL_SERVICE_NAME=graphinator                        # Overrides the service.nam
 OTEL_RESOURCE_ATTRIBUTES=service.namespace=groovemap,deployment.environment.name=dev  # Extra resource attributes (default: empty)
 
 # Batch Processing (Enabled by Default)
-NEO4J_BATCH_MODE=true               # Enable batch processing (default: true)
+NEO4J_BATCH_MODE=true               # true/1/yes/on or false/0/no/off (default: true; other values fail startup)
 NEO4J_BATCH_SIZE=100                # Records per batch (default: 100)
 NEO4J_BATCH_FLUSH_INTERVAL=5.0      # Seconds between automatic flushes (default: 5.0)
 NEO4J_BATCH_MAX_HOLD_S=1500          # Seconds a delivery is held through a Neo4j outage before it returns to RabbitMQ (default: 1500)
@@ -105,6 +105,8 @@ NEO4J_BATCH_MAX_WRITE_S=120          # Seconds one Neo4j write may run before it
 # Health
 HEALTH_PORT=8001                    # Health server port (default: 8001; invalid values fail startup)
 ```
+
+`NEO4J_BATCH_MODE` takes the shared boolean tokens, case-insensitive: `true`, `1`, `yes` or `on` selects batch processing, `false`, `0`, `no` or `off` the per-message path, and unset or blank means batch. Any other value is a configuration error that stops startup, so a typo cannot silently pick a write path. Both paths write the same graph: the per-message path runs the batch path's row builders and Cypher for a one-record batch.
 
 The health server listens on **8001**, the health role port for every graph enricher. Set `HEALTH_PORT` (1-65535) to override it; the image `HEALTHCHECK` follows the same variable. A non-integer or out-of-range value is rejected at startup with a configuration error rather than falling back to 8001.
 
@@ -152,26 +154,26 @@ See the [performance guide](../docs/performance-guide.md) for detailed tuning gu
 
 1. **Artist** - Musical artists
 
-   - Properties: id, name, resource_url, releases_url, sha256, release_count\*, label_count\*, primary_genre\*
+   - Properties: id, name, resource_url, releases_url, sha256, dump_version, last_seen_dump, removed_from_discogs, removed_in_dump, projection_version, release_count\*, label_count\*, primary_genre\*
    - Relationships: MEMBER_OF (to band), ALIAS_OF (to primary)
    - \*Pre-computed by `compute_artist_stats()` (see [Pre-Computed Node Properties](#-pre-computed-node-properties))
 
 1. **Label** - Record labels
 
-   - Properties: id, name, sha256, release_count\*, artist_count\*, genre_count\*
+   - Properties: id, name, sha256, dump_version, last_seen_dump, removed_from_discogs, removed_in_dump, projection_version, release_count\*, artist_count\*, genre_count\*
    - Relationships: SUBLABEL_OF (to parent label), HAS_STYLE\* (to Style)
    - \*Pre-computed by `compute_genre_style_stats()` (see [Pre-Computed Node Properties](#-pre-computed-node-properties))
 
 1. **Release** - Album/single releases
 
-   - Properties: id, title, year, country, media_families, formats†, sha256
+   - Properties: id, title, year, country, media_families, formats†, sha256, dump_version, last_seen_dump, removed_from_discogs, removed_in_dump, projection_version
    - Relationships: BY (to Artist), ON (to Label), DERIVED_FROM (to Master), IS (to Genre/Style), ISSUED_ON (to Medium), CREDITED_TO (to Company)
    - `country` is the release's country as Discogs states it ([ADR 0011][adr-0011]), backed by a range index. See [Company credits and release country](../docs/company-credits.md)
    - †`formats` is the deprecated raw Discogs format names, retained for one minor version; `media_families` is the canonical replacement ([ADR 0007][adr-0007]). See [Database schema: the media graph model](../docs/database-schema.md) for the full deprecation note.
 
 1. **Master** - Master recordings
 
-   - Properties: id, title, year, sha256
+   - Properties: id, title, year, sha256, dump_version, last_seen_dump, removed_from_discogs, removed_in_dump, projection_version
    - Relationships: BY (to Artist), IS (to Genre/Style)
 
 1. **Genre** - Musical genres
@@ -229,6 +231,8 @@ See the [performance guide](../docs/performance-guide.md) for detailed tuning gu
 - `CREDITED_ON` - Person credited on a release (properties: `role`, `category`). `role` is part of the merge pattern, so a person credited under two roles is two edges to one release; `category` is the shared `common.credit_roles.categorize_role()` bucket. A re-imported release prunes the `[person, role]` credits its new version no longer lists, so a credit Discogs removed stops counting
 - `CREDITED_TO` - Release credited to a company that made the physical article (properties: `role`, `role_category`, `source`). `role` and `source` are both part of the merge pattern, so a company credited under two roles is two edges to one node and each catalog writes and prunes only its own edges
 - `SAME_AS` - Person is the same entity as an Artist (linked via Discogs artist ID)
+
+A re-imported artist or label prunes the `MEMBER_OF`, `ALIAS_OF` and `SUBLABEL_OF` edges its new version no longer lists, on its own side only: `members`, `groups`, `aliases`, `parentLabel` and `sublabels`. Discogs states a membership and a label hierarchy at both ends, so either record may remove the edge. `MEMBER_OF` is shared with the MusicBrainz enricher: an edge MusicBrainz claims (`source = 'musicbrainz'`) is kept and marked `mb_created`, so MusicBrainz can delete it when it withdraws it too, and a Discogs write that asserts a membership removes `mb_created`.
 
 #### Created by API Syncer
 
@@ -319,11 +323,35 @@ DATA_TYPES = ["artists", "labels", "masters", "releases"]
 - Automatic rollback on errors
 - Connection pooling for efficiency
 
-### Deduplication
+### Deduplication and ordering
 
 - SHA256 hash stored on each node
 - Skip processing if hash already exists
+- A record without a `sha256` string, which the catalog-events v1 event schema
+  requires, is dead-lettered: the gate has nothing to compare, and it would
+  otherwise read as already up to date and be acknowledged without a write.
 - Ensures idempotent operations
+- `dump_version` (the YYYYMMDD dump a record was extracted from, when the producer
+  stamps it) stored on each node. A copy older than the stored version is skipped and
+  acknowledged, so a dead-letter replay or a delivery held across dumps cannot
+  overwrite newer data or prune its edges. A record without `dump_version` keeps the
+  hash gate, but cannot overwrite a node a versioned record wrote. An unchanged node
+  written before versions existed is only stamped. A malformed `dump_version` is
+  dead-lettered.
+- Within one batch, only one copy per id is written: the newest version, then the last
+  delivered. Writing both would set the node from one copy and keep the edges of both.
+- `projection_version` (the `PROJECTION_VERSION` in `graphinator/record_version.py` of
+  the code that wrote the node) stored on each node. The hash covers the record's
+  content, not the projection, so without it a fix to what the projection writes (an
+  edge it now prunes, a stub name it now sets) never reached a record Discogs had not
+  edited since. A node written by an older projection, or before the field existed,
+  counts as changed: the next delivery of the record re-projects it even when its
+  `sha256` is unchanged. The dump-version rules above still come first.
+- **Raise `PROJECTION_VERSION` in any change that alters the nodes, properties or edges
+  written for unchanged content.** The next import then re-projects every record once
+  (the write cost of a full load, logged as "Re-projecting unchanged records an older
+  projection wrote"), and later imports skip unchanged records again. The first import
+  after version 1 shipped re-projects every node written before it.
 
 ### 🧹 Post-Extraction Cleanup
 
@@ -335,6 +363,8 @@ After all queues have been consumed, the graphinator performs cleanup and enrich
 1. **Aggregate Stats Computation** — Runs `compute_genre_style_stats()` to pre-compute node properties (see below)
 1. **Artist Stats** — Runs `compute_artist_stats()` to pre-compute each Artist's counts and primary genre (see below)
 1. **Person Credit Counts** — Runs `compute_person_credit_counts()` to recount every Person's credits (see below)
+
+> **Removed records are marked, never deleted.** Every delivered record, hash-skipped or not, is stamped `last_seen_dump`. The `removed_record_marking` maintenance step then sets `removed_from_discogs = true` and `removed_in_dump` on written Artist, Label, Master and Release nodes last seen in an older dump. It runs only once a dump is complete (all four `extraction_complete` signals and drained queues), skips a type none of whose records carry this dump's version, and a record that reappears is unmarked on delivery. Statistics still count marked nodes. Readers should filter `removed_from_discogs`; that is a follow-up for readers, not done here.
 
 ### 📊 Pre-Computed Node Properties
 
@@ -364,7 +394,7 @@ After graph import of releases, the graphinator runs `compute_genre_style_stats(
 
 #### Genre/Style release series
 
-The per-year release counts of every Genre and Style, which catalog-api's genre and style trends read instead of walking every release of the node (20.7M db hits and 3.9 s for Rock on lux, against about 3 db hits for two properties). Two parallel integer lists:
+The per-year release counts of every Genre and Style, which catalog-api's genre and style trends read instead of walking every release of the node (20.7M db hits and 3.9 s for Rock on the production host, against about 3 db hits for two properties). Two parallel integer lists:
 
 | Property              | Type             | Content                                                                 |
 | --------------------- | ---------------- | ----------------------------------------------------------------------- |
@@ -629,7 +659,7 @@ in the `deployment` repository for the full cross-service metric catalog and das
 - Graceful handling of malformed messages
 - Transaction rollback on failures
 - Transient database failures use bounded retry and safe re-enqueue behavior
-- Poison records are isolated from healthy batch records
+- A record Neo4j refuses is dead-lettered alone; the healthy records batched with it are written
 - Shutdown cancels consumers before unsettled deliveries can be requeued
 - Comprehensive exception logging
 

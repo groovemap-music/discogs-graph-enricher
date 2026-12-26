@@ -54,8 +54,8 @@ def full(**extra: Any) -> dict[str, Any]:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> FakeNodes:
     fake = FakeNodes()
-    monkeypatch.setattr(g, "_load_extraction_signals", fake.load)
-    monkeypatch.setattr(g, "_persist_extraction_signals", fake.persist)
+    monkeypatch.setattr(g.latch, "load", fake.load)
+    monkeypatch.setattr(g.latch, "persist", fake.persist)
     monkeypatch.setattr(g, "_is_extraction_maintained", fake.is_maintained)
     monkeypatch.setattr(g, "_latest_extraction_version", fake.latest)
     monkeypatch.setattr(g, "_stamp_maintenance_success", fake.stamp)
@@ -63,14 +63,15 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeNodes:
     monkeypatch.setattr(g, "graph", AsyncMock())
     monkeypatch.setattr(g, "batch_processor", None)
     monkeypatch.setattr(g, "POST_IMPORT_MAINTENANCE_RETRY_DELAY_SECONDS", 0.0)
-    monkeypatch.setattr(g, "extraction_complete_signals", set())
-    monkeypatch.setattr(g, "extraction_complete_version", None)
+    monkeypatch.setattr(g.latch, "signals", set())
+    monkeypatch.setattr(g.latch, "version", None)
     return fake
 
 
 def steps(monkeypatch: pytest.MonkeyPatch, *, stats_ok: Any = True) -> AsyncMock:
     monkeypatch.setattr(g, "cleanup_all_stub_nodes", AsyncMock(return_value=True))
     monkeypatch.setattr(g, "cleanup_sentinel_master", AsyncMock(return_value=True))
+    monkeypatch.setattr(g, "mark_removed_records", AsyncMock(return_value=True))
     stats = AsyncMock(side_effect=stats_ok) if isinstance(stats_ok, BaseException) else AsyncMock(return_value=stats_ok)
     monkeypatch.setattr(g, "compute_genre_style_stats", stats)
     monkeypatch.setattr(g, "compute_artist_stats", AsyncMock(return_value=True))

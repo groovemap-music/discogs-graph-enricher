@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import contextvars
-import os
+import re
 import signal
 import sys
 import time
@@ -33,13 +33,15 @@ from graphinator import label_longevity_rank, maintenance_paging
 from graphinator import telemetry as gm_telemetry
 from graphinator.batch_processor import DEFAULT_MAX_HOLD_S, DEFAULT_MAX_PENDING, PENDING_PER_PREFETCH, BatchConfig, Neo4jBatchProcessor
 from graphinator.batch_processor import DEFAULT_MAX_REQUEUES as BATCH_DEFAULT_MAX_REQUEUES
-from graphinator.config import GraphinatorConfig
+from graphinator.batch_projection import has_usable_id
+from graphinator.config import GraphinatorConfig, float_setting_or_default, int_setting, int_setting_or_default
 from graphinator.entity_projection import (
     process_artist,
     process_label,
     process_master,
     process_release,
 )
+from graphinator.extraction_latch import EXTRACTION_LATCH_UNKNOWN_VERSION, ExtractionLatch
 from graphinator.master_reference import NO_MASTER_ID
 from graphinator.person_credits import CREDIT_COUNT_PROPERTIES, build_credit_count_page_cypher
 from graphinator.queue_names import (
@@ -58,6 +60,8 @@ from graphinator.queue_names import (
 from graphinator.queue_names import (
     queue_name as catalog_queue_name,
 )
+from graphinator.record_version import has_invalid_dump_version, has_missing_hash
+from graphinator.schema_check import MissingConstraintsError, verify_key_constraints
 
 
 if TYPE_CHECKING:
@@ -91,7 +95,7 @@ last_message_time = {"artists": 0.0, "labels": 0.0, "masters": 0.0, "releases": 
 completed_files: set[str] = set()  # Track which files have completed processing
 # Types whose extraction_complete this process has settled. A type that is in completed_files, has no
 # consumer and is not in here is waiting for its terminal marker, which the extractor publishes only
-# after every file is done and so lands on a queue nobody is consuming (gm-discogs-graph-enricher-8kww).
+# after every file is done and so lands on a queue nobody is consuming.
 extraction_signalled: set[str] = set()
 
 # Paces every record requeue, because nothing else does: RabbitMQ 4.3.5 and 4.4.0 do not
@@ -111,24 +115,9 @@ marker_backoff = OutageBackoff(f"{SERVICE_NAME}-marker")
 # blocks nothing while it waits, and losing one means that type's signal never lands, so
 # the budget is wide.
 MARKER_MAX_REQUEUES = 500
-# Track which data types have delivered an extraction_complete signal. Stub
-# cleanup and aggregate stats are deferred until EVERY type has signalled, so
-# cross-type stub creation (release batches MERGE Artist/Label/Master stubs)
-# has fully stopped before we DETACH DELETE.
-#
-# This set is only a CACHE of the durable latch stored in Neo4j (see
-# _load_extraction_signals). Acking a signal destroys the only other copy — the
-# queued message — so a restart between the first and last signal used to lose
-# them all: the final signal then found 1-of-4, deferred forever, and post-import
-# maintenance silently never ran. The latch is also keyed by extraction VERSION,
-# so a long-lived process cannot carry a completed run's signals into the next
-# dump and fire maintenance while other queues are still importing.
-extraction_complete_signals: set[str] = set()
-extraction_complete_version: str | None = None
-# Four consumers share this singleton cache. Serialize the entire read/commit/
-# publish operation, including version switches, not just the database write.
-extraction_latch_lock = asyncio.Lock()
-EXTRACTION_LATCH_UNKNOWN_VERSION = "unknown"
+# The durable extraction_complete latch and its in-process cache: see extraction_latch.
+latch = ExtractionLatch(lambda: graph)
+
 # Post-import maintenance runs DETACHED from the AMQP delivery that triggers it
 # (see check_file_completion). Strong references are held here so the loop cannot
 # garbage-collect the task mid-flight.
@@ -142,26 +131,26 @@ current_progress = 0.0
 consumer_tags: dict[str, str] = {}  # {"artists": "consumer-tag-123", ...}
 consumer_cancel_tasks: dict[str, asyncio.Task[None]] = {}  # {"artists": asyncio.Task, ...}
 queues: dict[str, Any] = {}  # {"artists": queue_object, ...}
-CONSUMER_CANCEL_DELAY = int(os.environ.get("CONSUMER_CANCEL_DELAY", "300"))  # Default 5 minutes
+CONSUMER_CANCEL_DELAY = int_setting_or_default("CONSUMER_CANCEL_DELAY", 300)  # Default 5 minutes
 CONSUMER_CANCEL_TIMEOUT = 5.0  # Bound broker confirmation and teardown within the shutdown grace period.
 consumer_recovery_requested = False
 
 # Periodic queue checking settings
-QUEUE_CHECK_INTERVAL = int(
-    os.environ.get("QUEUE_CHECK_INTERVAL", "3600")
+QUEUE_CHECK_INTERVAL = int_setting_or_default(
+    "QUEUE_CHECK_INTERVAL", 3600
 )  # Default 1 hour - how often to check for new messages when connection is closed
 
 # How often to look for an extraction_complete parked on a type whose consumer was already cancelled.
 # A passive declare is one cheap RPC, and a parked marker is then visible as NO CONSUMER for at most
 # this long instead of up to QUEUE_CHECK_INTERVAL.
-MARKER_CHECK_INTERVAL = int(os.environ.get("MARKER_CHECK_INTERVAL", "5"))
+MARKER_CHECK_INTERVAL = int_setting_or_default("MARKER_CHECK_INTERVAL", 5)
 
 # Interval for checking stuck state (consumers died unexpectedly)
-STUCK_CHECK_INTERVAL = int(os.environ.get("STUCK_CHECK_INTERVAL", "30"))  # Default 30 seconds - how often to check for stuck state
+STUCK_CHECK_INTERVAL = int_setting_or_default("STUCK_CHECK_INTERVAL", 30)  # Default 30 seconds - how often to check for stuck state
 
 # Idle mode settings - reduce log noise when no messages arrive after startup
-STARTUP_IDLE_TIMEOUT = int(os.environ.get("STARTUP_IDLE_TIMEOUT", "30"))  # Seconds after startup with no messages before entering idle mode
-IDLE_LOG_INTERVAL = int(os.environ.get("IDLE_LOG_INTERVAL", "300"))  # 5 min between idle status logs
+STARTUP_IDLE_TIMEOUT = int_setting_or_default("STARTUP_IDLE_TIMEOUT", 30)  # Seconds after startup with no messages before entering idle mode
+IDLE_LOG_INTERVAL = int_setting_or_default("IDLE_LOG_INTERVAL", 300)  # 5 min between idle status logs
 
 # Idle mode state
 idle_mode = False
@@ -169,18 +158,26 @@ idle_mode = False
 # Driver will be initialized in main
 graph: AsyncResilientNeo4jDriver | None = None
 
-# Batch processor (optional, enabled via BATCH_MODE env var)
+# Startup readiness, read by /health. main() sets each flag only once that backend has answered:
+# Neo4j a query, RabbitMQ the consumer registrations. Building the driver proves nothing, so health
+# reports "starting" until both are set, never "healthy" while startup is still retrying.
+neo4j_verified = False
+rabbitmq_verified = False
+
+# Batch processor (optional, enabled via NEO4J_BATCH_MODE)
 batch_processor: Neo4jBatchProcessor | None = None
-BATCH_MODE = os.environ.get("NEO4J_BATCH_MODE", "true").lower() == "true"
-BATCH_SIZE = int(os.environ.get("NEO4J_BATCH_SIZE", "100"))
-BATCH_FLUSH_INTERVAL = float(os.environ.get("NEO4J_BATCH_FLUSH_INTERVAL", "5.0"))
+# Which write path deliveries take. main() sets it from GraphinatorConfig.batch_mode, which parses
+# NEO4J_BATCH_MODE strictly and refuses to start on a value it does not recognise; batch mode is the default.
+BATCH_MODE = True
+BATCH_SIZE = int_setting_or_default("NEO4J_BATCH_SIZE", 100)
+BATCH_FLUSH_INTERVAL = float_setting_or_default("NEO4J_BATCH_FLUSH_INTERVAL", 5.0)
 # Held-delivery bound: deliveries waiting out Neo4j backoff longer than this go back to RabbitMQ with
-# requeue=True. BatchConfig rejects values that could reach the broker consumer_timeout (lux: 30 minutes).
-BATCH_MAX_HOLD_S = float(os.environ.get("NEO4J_BATCH_MAX_HOLD_S", str(DEFAULT_MAX_HOLD_S)))
+# requeue=True. BatchConfig rejects values that could reach the broker consumer_timeout (production host: 30 minutes).
+BATCH_MAX_HOLD_S = float_setting_or_default("NEO4J_BATCH_MAX_HOLD_S", DEFAULT_MAX_HOLD_S)
 # Times a held delivery may go back to RabbitMQ before it is dead-lettered instead.
-BATCH_MAX_REQUEUES = int(os.environ.get("NEO4J_BATCH_MAX_REQUEUES", str(BATCH_DEFAULT_MAX_REQUEUES)))
+BATCH_MAX_REQUEUES = int_setting_or_default("NEO4J_BATCH_MAX_REQUEUES", BATCH_DEFAULT_MAX_REQUEUES)
 # Longest one Neo4j write may run before the engine cancels it and treats it as a transient failure.
-BATCH_MAX_WRITE_S = float(os.environ.get("NEO4J_BATCH_MAX_WRITE_S", str(DEFAULT_MAX_WRITE_S)))
+BATCH_MAX_WRITE_S = float_setting_or_default("NEO4J_BATCH_MAX_WRITE_S", DEFAULT_MAX_WRITE_S)
 
 
 def channel_prefetch() -> int:
@@ -197,6 +194,48 @@ connection_check_task: asyncio.Task[None] | None = None  # Background task for p
 # Global shutdown flag, and the signal that set it (None until a signal arrives)
 shutdown_requested = False
 shutdown_signum: int | None = None
+
+
+def neo4j_backoff_types() -> list[str]:
+    """Entity types the batch engine holds in transient Neo4j backoff (empty in per-message mode)."""
+    processor = batch_processor
+    if processor is None:
+        return []
+    return processor.types_in_transient_backoff()
+
+
+def neo4j_health() -> str:
+    """Neo4j as health sees it: unverified until startup's query answers, backoff while writes fail transiently.
+
+    Batch mode holds failed writes and retries them, so its backoff is the outage signal. Per-message
+    mode requeues each failed record behind ``outage_backoff``, which a successful write resets.
+    """
+    if not neo4j_verified:
+        return "unverified"
+    if neo4j_backoff_types() or outage_backoff.consecutive_failures > 0:
+        return "backoff"
+    return "ok"
+
+
+def rabbitmq_health() -> str:
+    """RabbitMQ as health sees it: unverified, connected, down, or closed.
+
+    ``closed`` is the deliberate idle state, where every type is done and its consumer cancelled and
+    the connection closed; a failed reconnect from there sets ``consumer_recovery_requested``. ``down``
+    is a connection that should be up and is not: aio-pika's robust connection keeps ``is_closed``
+    False while it reconnects, so its ``connected`` event is the signal that the broker is gone.
+    """
+    if not rabbitmq_verified:
+        return "unverified"
+    connection = active_connection
+    if connection is None:
+        return "closed"
+    if getattr(connection, "is_closed", False) is True:
+        return "down"
+    connected = getattr(connection, "connected", None)
+    if isinstance(connected, asyncio.Event) and not connected.is_set():
+        return "down"
+    return "connected"
 
 
 def get_health_data() -> dict[str, Any]:
@@ -224,25 +263,29 @@ def get_health_data() -> dict[str, Any]:
     if is_stuck:
         active_task = "STUCK - consumers died, awaiting recovery"
 
+    neo4j_state = neo4j_health()
+    rabbitmq_state = rabbitmq_health()
+
     # Determine health status:
-    # - "starting" if graph driver not yet initialized (startup in progress)
-    # - "unhealthy" if graph was initialized but is now None (connection lost)
-    # - "unhealthy" if in stuck state (consumers died unexpectedly)
-    # - "healthy" if graph is initialized and ready
-    if graph is None:
-        # Check if we're still in startup (no consumers registered yet)
-        if len(consumer_tags) == 0 and all(c == 0 for c in message_counts.values()):
-            status = "starting"
-            active_task = "Initializing Neo4j connection"
-        else:
-            status = "unhealthy"
-    elif is_stuck or consumer_recovery_requested:
+    # - "starting" until main() has verified Neo4j and then RabbitMQ
+    # - "unhealthy" while Neo4j writes are in transient backoff or the broker connection is down
+    # - "unhealthy" if in stuck state (consumers died unexpectedly) or consumer recovery is pending
+    # - "healthy" otherwise
+    if not neo4j_verified:
+        status = "starting"
+        active_task = "Verifying Neo4j connection"
+    elif not rabbitmq_verified:
+        status = "starting"
+        active_task = "Connecting to RabbitMQ"
+    elif is_stuck or consumer_recovery_requested or neo4j_state == "backoff" or rabbitmq_state == "down":
         status = "unhealthy"
     else:
         status = "healthy"
 
     return {
         "status": status,
+        "dependencies": {"neo4j": neo4j_state, "rabbitmq": rabbitmq_state},
+        "neo4j_backoff": neo4j_backoff_types(),
         "service": SERVICE_NAME,
         "current_task": active_task,
         "progress": current_progress,
@@ -700,92 +743,6 @@ async def _recover_consumers() -> None:
         await close_rabbitmq_connection()
 
 
-async def _load_extraction_signals(version: str) -> set[str]:
-    """Read the durable extraction_complete latch for this version from Neo4j.
-
-    Returns the set of data types that have already signalled. Raises if Neo4j
-    cannot answer — the caller must requeue rather than assume "none signalled",
-    which would re-run maintenance state from scratch.
-    """
-    if graph is None:
-        return set()
-
-    async with graph.session(database="neo4j") as session:
-        result = await session.run(
-            """
-            MATCH (m:ExtractionCompletion {version: $version})
-            UNWIND coalesce(m.signals, []) AS signal
-            RETURN collect(DISTINCT signal) AS signals
-            """,
-            version=version,
-        )
-        record = await result.single()
-
-    # Older concurrent first writes could create duplicate version nodes before
-    # the process lock existed. Recover every committed signal without deleting
-    # historical nodes or requiring a runtime uniqueness migration.
-    if record is None or record["signals"] is None:
-        return set()
-    return {str(signal) for signal in record["signals"]}
-
-
-async def _persist_extraction_signals(version: str, signals: set[str]) -> None:
-    """Write the extraction_complete latch for this version to Neo4j.
-
-    Union with the stored property rather than replace it with a cache snapshot.
-    Reading the property in its own SET expression lets Neo4j acquire its write
-    lock before that read, preserving overlapping updates to an existing node.
-    First creation is serialized by extraction_latch_lock in the supported
-    single-service process; this does not require runtime schema changes.
-    """
-    if graph is None:
-        raise RuntimeError("Neo4j driver is not initialized")
-
-    async with graph.session(database="neo4j") as session:
-        result = await session.run(
-            """
-            MERGE (m:ExtractionCompletion {version: $version})
-            ON CREATE SET m.created_at = datetime()
-            SET m.signals = reduce(recorded = coalesce(m.signals, []), signal IN $signals |
-                CASE WHEN signal IN recorded THEN recorded ELSE recorded + [signal] END),
-                m.updated_at = datetime()
-            """,
-            version=version,
-            signals=sorted(signals),
-        )
-        # Auto-commit queries are lazy: consume the result and surface commit
-        # failures before publishing cache state or destroying the AMQP delivery.
-        await result.consume()
-
-
-async def _record_extraction_signal(version: str, data_type: str) -> set[str]:
-    """Commit one signal, then publish and return this version's cache snapshot.
-
-    Keep the candidate private until persistence succeeds. A failed duplicate
-    must not discard a previously committed signal, and a failed first delivery
-    must not let another consumer see completion that was never committed.
-    """
-    global extraction_complete_signals, extraction_complete_version
-
-    async with extraction_latch_lock:
-        changed_version = extraction_complete_version != version
-        persisted = await _load_extraction_signals(version) if changed_version else extraction_complete_signals
-        candidate = persisted | {data_type}
-        await _persist_extraction_signals(version, candidate)
-        if changed_version:
-            if extraction_complete_version is not None:
-                logger.info(
-                    "🔄 New extraction version — resetting the completion latch",
-                    previous_version=extraction_complete_version,
-                    version=version,
-                )
-            if persisted:
-                logger.info("📥 Restored extraction_complete signals", version=version, received=sorted(persisted))
-        extraction_complete_signals = candidate
-        extraction_complete_version = version
-        return set(candidate)
-
-
 MAINTENANCE_ERROR_MAX_CHARS = 500
 
 
@@ -830,12 +787,12 @@ async def _stamp_maintenance_success(version: str) -> None:
     Idempotent: the first stamp wins (coalesce), so a re-run never moves it, and any
     earlier maintenance_error is cleared. Only this version's node is touched, and only
     maintenance_* properties and stats_version — never `signals`, which stays owned by the
-    latch writer. Runs under extraction_latch_lock like every other write to this node.
+    latch writer. Runs under latch.lock like every other write to this node.
     """
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
 
-    async with extraction_latch_lock, graph.session(database="neo4j") as session:
+    async with latch.lock, graph.session(database="neo4j") as session:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
@@ -863,7 +820,7 @@ async def _record_maintenance_failure(version: str, error: str) -> None:
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
 
-    async with extraction_latch_lock, graph.session(database="neo4j") as session:
+    async with latch.lock, graph.session(database="neo4j") as session:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
@@ -894,7 +851,7 @@ async def resume_pending_maintenance() -> bool:
         version = await _latest_extraction_version()
         if version is None:
             return False
-        signals = await _load_extraction_signals(version)
+        signals = await latch.load(version)
         if not signals.issuperset(DATA_TYPES) or await _is_extraction_maintained(version):
             return False
     except Exception as e:
@@ -917,7 +874,7 @@ async def _stats_refresh_version() -> str | None:
     version = await _latest_extraction_version()
     if version is None:
         return None
-    signals = await _load_extraction_signals(version)
+    signals = await latch.load(version)
     if not signals.issuperset(DATA_TYPES) or not await _is_extraction_maintained(version):
         return None
     async with graph.session(database="neo4j") as session:
@@ -1000,7 +957,7 @@ async def _stamp_stats_version(version: str) -> None:
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
 
-    async with extraction_latch_lock, graph.session(database="neo4j") as session:
+    async with latch.lock, graph.session(database="neo4j") as session:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
@@ -1142,7 +1099,7 @@ async def check_file_completion(data: dict[str, Any], data_type: str, message: A
         # coordination state.
         version = str(data.get("version") or EXTRACTION_LATCH_UNKNOWN_VERSION)
         try:
-            signals = await _record_extraction_signal(version, data_type)
+            signals = await latch.record(version, data_type)
         except Exception as e:
             logger.error(
                 "❌ Failed to persist extraction_complete latch — requeueing the signal",
@@ -1335,7 +1292,14 @@ async def _run_post_import_maintenance_attempts(version: str | None, failure: st
                 # that is a deferral, not a per-step failure.
                 logger.error(
                     "❌ Batch queues did not drain — deferring every maintenance step rather than sweeping while writers are still active",
-                    skipped_steps=["stub_cleanup", "sentinel_master_cleanup", "genre_style_label_stats", "artist_stats", "person_credit_counts"],
+                    skipped_steps=[
+                        "stub_cleanup",
+                        "sentinel_master_cleanup",
+                        "removed_record_marking",
+                        "genre_style_label_stats",
+                        "artist_stats",
+                        "person_credit_counts",
+                    ],
                 )
                 failed_steps.append("batch_queue_drain")
             elif graph is not None:
@@ -1351,6 +1315,8 @@ async def _run_post_import_maintenance_attempts(version: str | None, failure: st
                     # Drops the fake (:Master {id: "0"}) a graph loaded before the sentinel
                     # fix may still carry. Idempotent, a no-op on a graph built since.
                     ("sentinel_master_cleanup", cleanup_sentinel_master),
+                    # Marks (never deletes) the records this complete dump no longer contains.
+                    ("removed_record_marking", mark_removed_records),
                     # Aggregate stats on Genre/Style/Label nodes, over a graph that is no
                     # longer being written.
                     ("genre_style_label_stats", compute_genre_style_stats),
@@ -1471,7 +1437,7 @@ def _node_stat_metrics(node: str) -> list[tuple[tuple[str, ...], str]]:
     ``DISTINCT`` is needed: the ``IS`` edge is ``MERGE``d, so a release has at most one
     edge to a node (checked live on Rock, Pop, Electronic, Folk/World/Country and Jazz:
     edges equal distinct releases), and the distinct set only cost memory (286 MB for
-    Rock). On lux the year groups took Rock from 14.3M db hits to 20.7M, the price of
+    Rock). On the production host the year groups took Rock from 14.3M db hits to 20.7M, the price of
     reading ``r.year`` once per release. The series uses the same ``year > 0``
     predicate and grouping as catalog-api's live trends traversal, so it equals that
     traversal.
@@ -1482,7 +1448,7 @@ def _node_stat_metrics(node: str) -> list[tuple[tuple[str, ...], str]]:
     ever points at an Artist and an ``ON`` edge only at a Label (both are ``MERGE``d
     against those labels in entity_projection and batch_projection), so those two need
     no label check on the target. That took Rock from 248.0M db hits and 21.6 s to
-    232.6M and 18.8 s on lux, which pays for reading the year above.
+    232.6M and 18.8 s on the production host, which pays for reading the year above.
     """
     other_label, other_prop = ("Style", "style_count") if node == "Genre" else ("Genre", "genre_count")
     return [
@@ -1537,12 +1503,12 @@ def build_label_stats_page_cypher() -> str:
     ``peak_decade``, see graphinator/README.md "Label longevity"), and one
     ``(:Label)-[:HAS_STYLE {release_count}]->(:Style)`` per style of its releases, with no
     cap on styles. The style counts are an edge and not list properties because
-    ``/api/label/{id}/similar`` has to go from a style to the labels carrying it: on lux
+    ``/api/label/{id}/similar`` has to go from a style to the labels carrying it: on the production host
     Pop Rock reaches 74,053 of the 2.43M labels, which an edge reads directly and a list
     property could only find by scanning every Label. An edge whose style the label no
     longer has is deleted, so the edges always equal a live count.
 
-    The artists, genres and styles share ONE expansion of each release, which on lux
+    The artists, genres and styles share ONE expansion of each release, which on the production host
     takes the largest label (1818, 762,594 releases) from 21.4M db hits to 14.4M, in 2.7 s
     and 64 MB. The release count and the longevity come from ONE walk of the label's
     releases, grouped by ``r.year`` (a few hundred groups at most), which replaces the
@@ -1614,7 +1580,7 @@ def build_artist_stats_page_cypher() -> str:
       last pass removes it.
 
     Every artist is computed the same way, placeholders included: Various (id 194,
-    1,361,622 releases) takes 4.0 s, 29M db hits and 49 MB on lux, inside the 600 s
+    1,361,622 releases) takes 4.0 s, 29M db hits and 49 MB on the production host, inside the 600 s
     transaction budget. Labels and genres share ONE expansion of each release. The
     ``ORDER BY`` sits before the ``collect``, which keeps that order.
     """
@@ -1793,7 +1759,7 @@ async def _store_label_longevity_rank_of(version: str, rank_of: int) -> None:
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
 
-    async with extraction_latch_lock, graph.session(database="neo4j") as session:
+    async with latch.lock, graph.session(database="neo4j") as session:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
@@ -2016,6 +1982,69 @@ async def cleanup_all_stub_nodes() -> bool:
             await asyncio.sleep(MAINTENANCE_SETTLE_SECONDS)
         if not await cleanup_stub_nodes(data_type):
             ok = False
+    return ok
+
+
+_DUMP_VERSION_PATTERN = re.compile(r"\d{8}")
+
+
+async def mark_removed_records() -> bool:
+    """Mark records a COMPLETE dump no longer contains. Deletes nothing.
+
+    Runs only inside the post-import maintenance of a version whose four extraction_complete
+    signals all arrived and whose queues drained, so a partial or failed dump never reaches
+    it. Every record the consumer sees is stamped ``last_seen_dump`` (including those the
+    hash gate skips), so a written node whose last sighting is older than this dump was
+    absent from it: it gets ``removed_from_discogs = true`` and ``removed_in_dump``. A
+    record that returns in a later dump has the mark cleared when it is delivered.
+
+    Skipped, returning True, when the run has no usable ``YYYYMMDD`` version, or when an
+    entity type has no record stamped with this version at all (the producer does not stamp
+    ``dump_version``, or the dump was empty): marking then would flag the whole graph.
+
+    Returns:
+        True if every label was handled, False if a query failed (retried with the pass).
+    """
+    version = _maintenance_version.get()
+    if graph is None:
+        return True
+    if version is None or not _DUMP_VERSION_PATTERN.fullmatch(version):
+        logger.info("⏭️ Not marking removed records: the dump has no YYYYMMDD version", version=version)
+        return True
+
+    ok = True
+    for label in ("Artist", "Label", "Master", "Release"):
+        try:
+            async with graph.session(database="neo4j") as session:
+                result = await session.run(f"MATCH (n:{label} {{last_seen_dump: $version}}) RETURN count(n) > 0 AS seen", version=version)
+                row = await result.single()
+            if not row or not row["seen"]:
+                logger.warning("⚠️ Not marking removed records: no record was stamped with this dump version", label=label, version=version)
+                continue
+        except Exception as e:
+            logger.error("❌ Could not check removed-record marking", label=label, error=str(e))
+            ok = False
+            continue
+
+        def _build(batch_size: int | None, label: str = label) -> str:
+            return f"""
+    MATCH (n:{label})
+    WHERE n.sha256 IS NOT NULL
+      AND coalesce(n.last_seen_dump, n.dump_version) < '{version}'
+      AND n.removed_from_discogs IS NULL
+    CALL {{
+        WITH n
+        SET n.removed_from_discogs = true, n.removed_in_dump = '{version}'
+    }} IN TRANSACTIONS OF {batch_size} ROWS
+    """
+
+        summary = await _run_maintenance_query(_build, f"Removed {label} marking", batch_size=STUB_CLEANUP_BATCH_SIZE, label=label)
+        if summary is None:
+            ok = False
+            continue
+        marked = summary.counters.properties_set // 2
+        if marked:
+            logger.info(f"🏷️ Marked {marked} {label} nodes Discogs removed", label=label, marked=marked, version=version)
     return ok
 
 
@@ -2247,8 +2276,8 @@ def make_message_handler(
                         record,
                         message.ack,
                         # requeue=False: this callback nacks permanently-invalid
-                        # input (unknown data_type, missing 'id', normalize failure,
-                        # poison batch) — send it straight to the DLQ instead of
+                        # input (unknown data_type, missing 'id' or 'sha256', normalize
+                        # failure, poison batch) — send it straight to the DLQ instead of
                         # retrying what cannot succeed. Transient failures are held
                         # in memory and retried, and never nack.
                         lambda: message.nack(requeue=False),
@@ -2285,11 +2314,26 @@ def make_message_handler(
 
                 # Validate required 'id' field — nack with requeue=False to avoid
                 # infinite requeue loop for malformed messages (matches tableinator).
-                # Check both missing key and None value since normalize_record
-                # sets id=None when the raw message lacks an id field.
-                if not record.get("id"):
+                # The batch projector applies the same rule: a missing or None id, and for a
+                # master the "no master" sentinel "0", is dead-lettered on either path.
+                if not has_usable_id(data_type, record):
                     logger.error("❌ Message missing 'id' field", data_type=data_type)
                     consumed_error_type = "MissingIdError"
+                    gm_telemetry.record_message(entity, "failed", time.perf_counter() - started)
+                    await message.nack(requeue=False)
+                    return
+                if has_invalid_dump_version(record):
+                    # A version that cannot be ordered can neither be gated nor stamped.
+                    logger.error("❌ Message carries a malformed dump_version, dead-lettering", data_type=data_type)
+                    consumed_error_type = "InvalidDumpVersionError"
+                    gm_telemetry.record_message(entity, "failed", time.perf_counter() - started)
+                    await message.nack(requeue=False)
+                    return
+                if has_missing_hash(record):
+                    # Without a sha256 the hash gate cannot compare the record, and the
+                    # write would fail on every redelivery: dead-letter it now.
+                    logger.error("❌ Message missing 'sha256' field, dead-lettering", data_type=data_type)
+                    consumed_error_type = "MissingContentHashError"
                     gm_telemetry.record_message(entity, "failed", time.perf_counter() - started)
                     await message.nack(requeue=False)
                     return
@@ -2477,7 +2521,8 @@ async def progress_reporter() -> None:
 
 
 async def main() -> None:
-    global config, graph, queues, rabbitmq_manager, active_connection, active_channel, connection_check_task, batch_processor
+    global config, graph, queues, rabbitmq_manager, active_connection, active_channel, connection_check_task, batch_processor, BATCH_MODE
+    global neo4j_verified, rabbitmq_verified
 
     # Set up signal handlers for graceful shutdown
     signal.signal(signal.SIGINT, signal_handler)
@@ -2492,18 +2537,38 @@ async def main() -> None:
     start_event_loop_monitor()
     logger.info("🚀 Starting GrooveMap discogs-graph-enricher service")
 
-    # Add startup delay for dependent services
-    startup_delay = int(os.environ.get("STARTUP_DELAY", "5"))
-    if startup_delay > 0:
-        logger.info(f"⏳ Waiting {startup_delay} seconds for dependent services to start...")
-        await asyncio.sleep(startup_delay)
-
     # Initialize configuration (before the health server, which binds config.health_port)
     try:
         config = GraphinatorConfig.from_env()
     except ValueError as e:
         logger.error("❌ Configuration error", error=str(e))
         raise StartupError("configuration error") from e
+    BATCH_MODE = config.batch_mode
+
+    # Add startup delay for dependent services (from_env already rejected a malformed STARTUP_DELAY)
+    startup_delay = int_setting("STARTUP_DELAY", 5)
+    if startup_delay > 0:
+        logger.info(f"⏳ Waiting {startup_delay} seconds for dependent services to start...")
+        await asyncio.sleep(startup_delay)
+
+    # Build the batch settings before touching Neo4j: a bound BatchConfig rejects is a configuration
+    # error, not a connectivity one, and must not be reported as "Failed to connect to Neo4j".
+    batch_config: BatchConfig | None = None
+    if BATCH_MODE:
+        try:
+            batch_config = BatchConfig(
+                batch_size=BATCH_SIZE,
+                flush_interval=BATCH_FLUSH_INTERVAL,
+                max_hold_s=BATCH_MAX_HOLD_S,
+                max_requeues=BATCH_MAX_REQUEUES,
+                max_write_s=BATCH_MAX_WRITE_S,
+                # Capacity for four times the prefetch, so a delivery waits on Neo4j and not on a free slot.
+                max_pending=max(DEFAULT_MAX_PENDING, PENDING_PER_PREFETCH * channel_prefetch()),
+                prefetch_count=channel_prefetch(),
+            )
+        except ValueError as e:
+            logger.error("❌ Configuration error", error=str(e))
+            raise StartupError("configuration error") from e
 
     # Start health server
     health_server = HealthServer(config.health_port, get_health_data)
@@ -2524,19 +2589,14 @@ async def main() -> None:
             result = await session.run("RETURN 1 as test")
             await result.single()
             logger.info("✅ Neo4j connectivity verified (async)")
+        # The MERGE keys need their uniqueness constraints; without them concurrent flushes can
+        # create duplicate nodes. database-schema owns the DDL, so a missing one is a deployment error.
+        await verify_key_constraints(graph)
+        logger.info("✅ Neo4j key constraints verified")
+        neo4j_verified = True
 
         # Initialize batch processor if enabled
-        if BATCH_MODE:
-            batch_config = BatchConfig(
-                batch_size=BATCH_SIZE,
-                flush_interval=BATCH_FLUSH_INTERVAL,
-                max_hold_s=BATCH_MAX_HOLD_S,
-                max_requeues=BATCH_MAX_REQUEUES,
-                max_write_s=BATCH_MAX_WRITE_S,
-                # Capacity for four times the prefetch, so a delivery waits on Neo4j and not on a free slot.
-                max_pending=max(DEFAULT_MAX_PENDING, PENDING_PER_PREFETCH * channel_prefetch()),
-                prefetch_count=channel_prefetch(),
-            )
+        if batch_config is not None:
             batch_processor = Neo4jBatchProcessor(graph, batch_config)
             logger.info(
                 "🚀 Batch processing enabled",
@@ -2546,6 +2606,9 @@ async def main() -> None:
         else:
             logger.info("📝 Using per-message processing (batch mode disabled)")
 
+    except MissingConstraintsError as e:
+        logger.error("❌ Neo4j schema is not initialized", error=str(e), missing=[name for name, _, _ in e.missing])
+        raise StartupError(f"Neo4j schema incomplete: missing {', '.join(name for name, _, _ in e.missing)}") from e
     except Exception as e:
         logger.error("❌ Failed to connect to Neo4j", error=str(e))
         raise StartupError("Neo4j connection failed") from e
@@ -2652,6 +2715,8 @@ async def main() -> None:
         for data_type, handler in HANDLERS.items():
             consumer_tags[data_type] = await queues[data_type].consume(handler, consumer_tag=f"{SERVICE_NAME}-{data_type}")
             gm_telemetry.record_consumer_started()
+        # The broker accepted every consumer: with Neo4j already verified, health may now say healthy.
+        rabbitmq_verified = True
 
         logger.info(
             f"🚀 GrooveMap {SERVICE_NAME} started! Connected to AMQP broker ({len(DATA_TYPES)} fanout exchanges). "

@@ -1,0 +1,70 @@
+{
+  "contract": "groovemap.neo4j-key-constraints",
+  "version": 1,
+  "note": "The uniqueness constraints this writer's MERGE keys rely on, promoted from database-schema src/groovemap_schema/neo4j.py SCHEMA_STATEMENTS at producer_commit (User.id is omitted: this service never writes User). database-schema owns the DDL; this file lets the integration tier build the same schema, and graphinator/schema_check.py must list the same constraints (scripts/check-contracts.py enforces it).",
+  "producer_repository": "https://github.com/groovemap-music/database-schema",
+  "producer_commit": "c9502ff913b4817e0ae53808e81fa8b0efcb1685",
+  "producer_file": "src/groovemap_schema/neo4j.py",
+  "constraints": [
+    {
+      "name": "artist_id",
+      "label": "Artist",
+      "property": "id",
+      "statement": "CREATE CONSTRAINT artist_id IF NOT EXISTS FOR (a:Artist) REQUIRE a.id IS UNIQUE"
+    },
+    {
+      "name": "label_id",
+      "label": "Label",
+      "property": "id",
+      "statement": "CREATE CONSTRAINT label_id IF NOT EXISTS FOR (l:Label) REQUIRE l.id IS UNIQUE"
+    },
+    {
+      "name": "master_id",
+      "label": "Master",
+      "property": "id",
+      "statement": "CREATE CONSTRAINT master_id IF NOT EXISTS FOR (m:Master) REQUIRE m.id IS UNIQUE"
+    },
+    {
+      "name": "release_id",
+      "label": "Release",
+      "property": "id",
+      "statement": "CREATE CONSTRAINT release_id IF NOT EXISTS FOR (r:Release) REQUIRE r.id IS UNIQUE"
+    },
+    {
+      "name": "genre_name",
+      "label": "Genre",
+      "property": "name",
+      "statement": "CREATE CONSTRAINT genre_name IF NOT EXISTS FOR (g:Genre) REQUIRE g.name IS UNIQUE"
+    },
+    {
+      "name": "style_name",
+      "label": "Style",
+      "property": "name",
+      "statement": "CREATE CONSTRAINT style_name IF NOT EXISTS FOR (s:Style) REQUIRE s.name IS UNIQUE"
+    },
+    {
+      "name": "medium_id",
+      "label": "Medium",
+      "property": "id",
+      "statement": "CREATE CONSTRAINT medium_id IF NOT EXISTS FOR (md:Medium) REQUIRE md.id IS UNIQUE"
+    },
+    {
+      "name": "media_family_name",
+      "label": "MediaFamily",
+      "property": "name",
+      "statement": "CREATE CONSTRAINT media_family_name IF NOT EXISTS FOR (mf:MediaFamily) REQUIRE mf.name IS UNIQUE"
+    },
+    {
+      "name": "person_name",
+      "label": "Person",
+      "property": "name",
+      "statement": "CREATE CONSTRAINT person_name IF NOT EXISTS FOR (p:Person) REQUIRE p.name IS UNIQUE"
+    },
+    {
+      "name": "company_id",
+      "label": "Company",
+      "property": "id",
+      "statement": "CREATE CONSTRAINT company_id IF NOT EXISTS FOR (c:Company) REQUIRE c.id IS UNIQUE"
+    }
+  ]
+}

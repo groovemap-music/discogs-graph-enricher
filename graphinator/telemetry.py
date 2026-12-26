@@ -55,7 +55,7 @@ MESSAGING_CONSUMED_MESSAGES = "messaging.client.consumed.messages"
 # its first bucket. SECONDS_DURATION_BUCKETS runs from 0.1 ms to 60 s; the three values above it
 # cover the longer waits real observations reach: a Neo4j write may run up to
 # NEO4J_BATCH_MAX_WRITE_S (120 s) plus its cancel grace, and a per-message write runs under the
-# server's transaction timeout (600 s on lux).
+# server's transaction timeout (600 s on the production host).
 SECONDS_HISTOGRAM_BOUNDARIES: tuple[float, ...] = (*SECONDS_DURATION_BUCKETS, 120.0, 300.0, 600.0)
 
 # The attribute a flush span carries alongside its metric twin; the same closed set

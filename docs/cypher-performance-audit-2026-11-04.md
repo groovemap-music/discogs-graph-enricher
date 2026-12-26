@@ -5,14 +5,14 @@ entity projection, stub cleanup, paged maintenance). Nothing in production code 
 
 ## Method and limits (read first)
 
-The first pass was static (auto mode denied direct lux access). Later the operator approved
-read-only access through the `gm-lux-cypher` wrapper only; the live results are in
-"Live evidence" below. Everything there was taken on lux on 2026-11-04 around 20:00 UTC
+The first pass was static (auto mode denied direct production-host access). Later the operator approved
+read-only access through the read-only wrapper only; the live results are in
+"Live evidence" below. Everything there was taken on the production host on 2026-11-04 around 20:00 UTC
 against the complete graph (19.6M releases), one query at a time, read-only, each under
 the 120s limit. Only the read half of each statement was profiled: the `SET` half is a
 write and was not run, so **write cost, WAL and lock behaviour are not measured**.
 
-- **Not measured:** the v0.5.0 paged maintenance has not run on lux; its end-to-end time and
+- **Not measured:** the v0.5.0 paged maintenance has not run on the production host; its end-to-end time and
   the "Slow consumers" cause remain unmeasured. Timings of the same query vary with page
   cache state (the first Rock query ran cold); treat single numbers as indicative.
 - **Postgres:** nothing in the enricher's hot path uses it, and no SQL was profiled. The
@@ -80,7 +80,7 @@ Reviewed `maintenance_paging.py` and the Genre/Style/Label/Person page statement
 - Person pages are 1000 persons ordered by `name`; the cursor relies on the `Person.name`
   RANGE index for both the seek and the order, so hot spot 7 matters here too.
 - Per-page checkpoint writes are a single `MERGE` on a tiny node; negligible.
-- Not yet run on lux; the first real run timing is **unmeasured**.
+- Not yet run on the production host; the first real run timing is **unmeasured**.
 
 ## Indexes and constraints
 
@@ -103,4 +103,4 @@ edges, rather than per-release, needs the catalog-api audit's query list; no con
 4. Deduplicate Genre/Style/PART_OF merges per batch (4, 5) — target: fewer "Slow consumers" warnings in a comparable load.
 5. Consolidate Release prune statements (6) — target: measured re-import throughput gain.
 6. Measure Person name bytes and guard the index limit (7).
-7. Time the first real v0.5.0 paged-maintenance run on lux (writes included), which this audit could not do read-only.
+7. Time the first real v0.5.0 paged-maintenance run on the production host (writes included), which this audit could not do read-only.

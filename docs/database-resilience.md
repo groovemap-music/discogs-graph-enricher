@@ -29,9 +29,14 @@ flowchart LR
 - In batch mode, transient Neo4j errors put the records back at the front of the local
   entity queue, reduce the effective batch size, and apply bounded backoff. They do
   not increment the poison counter or nack records to the dead-letter queue.
-- A repeated deterministic batch failure is isolated and nacked without requeue only
-  after the poison retry threshold. Healthy records from the batch can still be
-  acknowledged.
+- A deterministic batch failure (any error not classified as transient) halves the batch
+  and retries it at once. The batch can shrink to a single record, and the poison budget is
+  sized to get there: a batch of `NEO4J_BATCH_SIZE` records takes its bit length in failed
+  writes to reach the record that fails (100, 50, 25, 12, 6, 3, 1 is 7 for the default 100),
+  and the budget allows one more try of that record alone, so 8 by default. Only the record
+  that still fails is nacked without requeue to the DLQ; the healthy records around it are
+  written and acknowledged, each once. A successful write resets the count, and the batch
+  grows back by one record per successful write.
 - In non-batch mode, every requeue waits on the outage backoff, 2 s doubling to 60 s,
   because RabbitMQ 4.3.5 and 4.4.0 do not spend `x-delivery-limit` on `nack(requeue=True)`:
   a nacked record comes straight back and never dead-letters. Once the broker's
@@ -63,12 +68,59 @@ exchange and queue append `.dlx` and `.dlq` to the main queue name. These values
 generated from the promoted catalog-event contract and frozen by tests; changing them
 requires a coordinated wire migration.
 
+## Replaying a dead-letter queue
+
+A record reaches an entity's `.dlq` because Neo4j refused it every time it was tried alone, a
+malformed body or record was rejected on arrival, or a held delivery used up its requeue
+budget during an outage. Replay only once the cause is gone: a record that still fails is
+dead-lettered again, on its own.
+
+1. Find why the records failed: each failed write logs `Batch write retained for retry` with
+   the entity, `failure_kind=deterministic` and the exception's `error_type`, and the
+   `flush neo4j {entity}` span carries the same `error.type`.
+2. Fix the cause, or wait out the outage, and confirm the service is healthy.
+3. Replay with the operations console's dead-letter **Replay** action, or catalog-api's
+   [`POST /api/admin/dlq/replay/{queue}`](https://github.com/groovemap-music/catalog-api/blob/main/docs/admin-guide.md#dead-letter-queue-replay),
+   naming the `.dlq` from the table above. It moves up to 5,000 dead letters per call back to
+   the work queue and drops the broker's `x-*` headers, so each record's requeue count starts
+   over. Repeat until `remaining` is `0`.
+4. Watch the `.dlq` depth: a record that comes back has the same cause, and replaying it
+   again will not help.
+
+A replayed record passes the same write gates as any other delivery, including the one that
+keeps an older copy of a record from overwriting a newer one (see
+[deduplication and ordering](../graphinator/README.md#deduplication-and-ordering)). If it
+carries `dump_version` and the node was written from a later dump, it is skipped and
+acknowledged, so a late replay cannot overwrite newer data or prune its edges. Discogs
+ingestion does not stamp `dump_version` yet, and until it does nothing tells a replayed copy
+from a newer one: a record whose content changed in the meantime is overwritten with the
+older copy. Until then, replay an entity's DLQ before the next dump of that entity starts
+loading. After that, purge it instead and let the newer dump carry the records. DLQs are
+capped by broker policy and drop their oldest messages first, so act on them soon.
+
 ## Operations
 
 Health is exposed at `http://localhost:8001/health` (the role port; `HEALTH_PORT` overrides it) and reports starting, healthy, or
 unhealthy state plus active consumers, completed entity types, message counts, and the
-current task. Telemetry is pushed using OTLP/HTTP-protobuf. This service exposes no
-Prometheus `/metrics` route.
+current task. Only `healthy` answers HTTP 200; `starting` and `unhealthy` answer 503.
+
+- `starting` lasts until Neo4j has answered the startup query and RabbitMQ has accepted all
+  four consumers. A service whose startup is still retrying either backend is never `healthy`;
+  if the retries run out, the process exits non-zero.
+- `unhealthy` means one of: the batch engine holds records in transient Neo4j backoff (in
+  per-message mode, a record was requeued behind the outage backoff and no write has succeeded
+  since); the broker connection is down, including while aio-pika reconnects it; consumers died
+  with work left; or consumer recovery is pending.
+- `dependencies` names each backend's state: `neo4j` is `unverified`, `ok`, or `backoff`, and
+  `rabbitmq` is `unverified`, `connected`, `down`, or `closed`. `closed` is the deliberate idle
+  state after every type has finished and the connection was shut on purpose; it stays
+  `healthy`. `neo4j_backoff` lists the entity types the batch engine is holding in backoff.
+- A type counts as in backoff only while it still holds records, queued or in a retry write.
+  Once its held records have all left (written, dead-lettered, or returned to RabbitMQ),
+  nothing is waiting on Neo4j, and health follows the next write.
+
+Telemetry is pushed using OTLP/HTTP-protobuf. This service exposes no Prometheus `/metrics`
+route.
 
 During an outage, watch RabbitMQ queue and dead-letter depth, the health response,
 structured logs (`/logs/discogs-graph-enricher.log` in the container, or the path in

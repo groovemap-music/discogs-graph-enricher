@@ -246,6 +246,16 @@ def sample_master_data() -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
+def installed_key_constraints(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let main() drive tests against mocked drivers: the startup constraint check needs a real Neo4j.
+
+    ``tests/test_schema_check.py`` exercises the real check, and the integration tier runs it
+    against a real database.
+    """
+    monkeypatch.setattr("graphinator.graphinator.verify_key_constraints", AsyncMock())
+
+
+@pytest.fixture(autouse=True)
 def setup_test_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Provide non-secret local defaults for configuration tests."""
     values = {
@@ -270,6 +280,9 @@ def reset_global_state() -> Iterator[None]:
     def reset() -> None:
         g.shutdown_requested = False
         g.graph = None
+        g.neo4j_verified = False
+        g.rabbitmq_verified = False
+        g.outage_backoff.reset()
         g.config = None
         g.message_counts = {"artists": 0, "labels": 0, "masters": 0, "releases": 0}
         g.last_message_time = {"artists": 0.0, "labels": 0.0, "masters": 0.0, "releases": 0.0}
@@ -313,10 +326,10 @@ def reset_extraction_complete_signals() -> Iterator[None]:
     """
     import graphinator.graphinator as g
 
-    saved = set(g.extraction_complete_signals)
-    g.extraction_complete_signals = set()
+    saved = set(g.latch.signals)
+    g.latch.signals = set()
     yield
-    g.extraction_complete_signals = saved
+    g.latch.signals = saved
 
 
 @pytest.fixture(autouse=True)
@@ -374,15 +387,15 @@ def in_memory_extraction_latch(monkeypatch: pytest.MonkeyPatch) -> None:
     import graphinator.graphinator as g
 
     async def load(_version: str) -> set[str]:
-        return set(g.extraction_complete_signals)
+        return set(g.latch.signals)
 
     async def persist(_version: str, _signals: set[str]) -> None:
         return None
 
-    monkeypatch.setattr(g, "_load_extraction_signals", load)
-    monkeypatch.setattr(g, "_persist_extraction_signals", persist)
+    monkeypatch.setattr(g.latch, "load", load)
+    monkeypatch.setattr(g.latch, "persist", persist)
     monkeypatch.setattr(g, "_is_extraction_maintained", AsyncMock(return_value=False))
     monkeypatch.setattr(g, "_stamp_maintenance_success", AsyncMock(return_value=None))
     monkeypatch.setattr(g, "_record_maintenance_failure", AsyncMock(return_value=None))
-    monkeypatch.setattr(g, "extraction_complete_version", None)
-    monkeypatch.setattr(g, "extraction_latch_lock", asyncio.Lock(), raising=False)
+    monkeypatch.setattr(g.latch, "version", None)
+    monkeypatch.setattr(g.latch, "lock", asyncio.Lock(), raising=False)
