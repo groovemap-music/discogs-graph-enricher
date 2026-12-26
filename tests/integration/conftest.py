@@ -33,3 +33,22 @@ def pinned_schema() -> None:
         apply_pinned_schema(driver)
     finally:
         driver.close()
+
+
+@pytest.fixture(autouse=True)
+def empty_graph() -> None:
+    """Start every integration test from a graph with no nodes, keeping the constraints.
+
+    The lane shares one Neo4j. Each file cleans up after itself, but a test that never does (or
+    stops before its teardown) used to leave nodes for whichever test came next, and tests that
+    count what they wrote then waited out their timeout.
+    """
+    driver = GraphDatabase.driver(
+        os.environ["NEO4J_URI"],
+        auth=(os.environ.get("NEO4J_INTEGRATION_USER", "neo4j"), os.environ["NEO4J_INTEGRATION_PASSWORD"]),
+    )
+    try:
+        with driver.session(database="neo4j") as session:
+            session.run("MATCH (node) DETACH DELETE node").consume()
+    finally:
+        driver.close()
