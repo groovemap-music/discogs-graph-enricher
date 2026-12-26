@@ -78,7 +78,10 @@ def collect(root: Path) -> list[Pin]:
     files = sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")])
     pins: list[Pin] = []
     for file in files:
-        pins.extend(parse_workflow(file.relative_to(root).as_posix(), file.read_text(encoding="utf-8")))
+        # Decode the raw bytes: read_text() would apply universal newlines and turn a bare CR into LF
+        # before parse_workflow() gets to reject it.
+        text = file.read_bytes().decode("utf-8")
+        pins.extend(parse_workflow(file.relative_to(root).as_posix(), text))
     return pins
 
 
