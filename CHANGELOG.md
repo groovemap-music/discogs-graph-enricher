@@ -3,6 +3,53 @@
 All notable changes to this repository will be recorded here by Commitizen from
 Conventional Commits.
 
+## v0.11.0 (2026-12-25)
+
+### Release notes
+
+#### Breaking changes
+
+These changes need action from existing deployments and readers. Each item says what to do.
+
+- **The service will not start without the Neo4j key constraints.** At startup it checks that the ten uniqueness constraints its `MERGE`s rely on exist: `id` on `Artist`, `Label`, `Master`, `Release`, `Medium` and `Company`, and `name` on `Genre`, `Style`, `MediaFamily` and `Person`. Before you upgrade, run the `database-schema` initializer against the same Neo4j; the pinned list is in `contracts/neo4j-schema/v1/constraints.json`. A database missing any of them exits with `Neo4j schema incomplete: missing ...`, naming each one.
+- **`NEO4J_BATCH_MODE` accepts only the shared boolean tokens.** `true`, `1`, `yes` or `on` selects batch mode, and `false`, `0`, `no` or `off` selects the per-message path (case-insensitive); unset or blank means batch. Any other value stops startup. Before, only `true` selected batch mode, so `1`, `yes` and `on` ran the per-message path. If a deployment sets one of those to get per-message writes, change it to `false`.
+- **A malformed or out-of-range numeric setting stops startup.** The integer settings must be whole numbers at or above their minimum: `STARTUP_DELAY`, `CONSUMER_CANCEL_DELAY`, `QUEUE_CHECK_INTERVAL`, `MARKER_CHECK_INTERVAL`, `STUCK_CHECK_INTERVAL`, `STARTUP_IDLE_TIMEOUT`, `IDLE_LOG_INTERVAL`, `NEO4J_BATCH_SIZE` (at least 1) and `NEO4J_BATCH_MAX_REQUEUES`. The seconds settings (`NEO4J_BATCH_FLUSH_INTERVAL`, `NEO4J_BATCH_MAX_HOLD_S` and `NEO4J_BATCH_MAX_WRITE_S`) must be finite numbers of 0 or more. The error names the setting. Fix the value; a blank value means the default. Negative values, which used to load, are now refused.
+- **Records Discogs removed are marked, never deleted, and readers must filter them.** After a complete dump, the Artist, Label, Master and Release nodes that the dump no longer contains get `removed_from_discogs = true` and `removed_in_dump`. A record that returns is unmarked. Nothing is deleted for that. Filter out nodes with `removed_from_discogs = true` in every query and statistic that should not count them. Until you do, marked nodes still appear in queries and still count.
+- **Artist and label edges that a re-import no longer lists are deleted.** When an artist or label is re-imported, the service deletes its own `MEMBER_OF`, `ALIAS_OF` and `SUBLABEL_OF` edges that the new version no longer lists. A `MEMBER_OF` edge that MusicBrainz claims is kept. If you cache these edges, re-read them after an import.
+
+#### Other changes
+
+- `just demo` runs the service end to end against throwaway, loopback-only Neo4j and RabbitMQ containers, publishes the contract fixture events and prints the resulting graph. It needs Docker.
+- `/health` reports `starting` until Neo4j and RabbitMQ have each been verified. It reports `unhealthy` during a Neo4j write backoff or a broker outage; before, it reported `healthy` through both.
+- The JSON codec is now `meteorjson`, replacing `orjson` 3.13.0, which has the advisories PYSEC-2026-4403 to PYSEC-2026-4406 and no fixed release. The image installs exactly the wheels `uv.lock` pins.
+
+### Feat
+
+- **demo**: add just demo to run the service end to end and show the graph
+- **graphinator**: mark records Discogs removed, never delete them
+
+### Fix
+
+- **test**: read the real latch in the stats refresh integration tests
+- **test**: start each integration test from an empty graph
+- **security**: reject a bare carriage return in workflow files
+- **build**: ship only tracked files in the sdist
+- **graphinator**: reject a malformed number in a setting at startup, naming it
+- **projection**: re-project unchanged records an older projection wrote
+- **graphinator**: write both paths through one set of row builders and parse NEO4J_BATCH_MODE strictly
+- **startup**: refuse to start without the Neo4j key constraints the MERGE keys rely on
+- **health**: report starting until Neo4j and RabbitMQ are verified, unhealthy on backoff or broker loss
+- **graphinator**: dead-letter a record that carries no sha256
+- **graphinator**: dead-letter only the record Neo4j refuses, not its batch
+- **graphinator**: withdraw artist and label relationships Discogs removed
+- **packaging**: pin patched runtime and install exact locked wheels
+- **security**: install patched JSON codec from locked hashes
+- **graphinator**: stop an older copy of a record overwriting a newer one
+
+### Refactor
+
+- **graphinator**: move the extraction latch into its own module with one state object
+
 ## v0.10.1 (2026-12-07)
 
 ### Release notes
