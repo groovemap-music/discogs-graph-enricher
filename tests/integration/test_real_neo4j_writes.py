@@ -1608,6 +1608,18 @@ _REAL_REFRESH_HELPERS = {
     "_stamp_maintenance_success": _REAL_MAINTENANCE_HELPERS["_stamp_maintenance_success"],
 }
 
+
+def use_real_refresh_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the dump and its latch from Neo4j, past the default suite's in-memory stand-ins.
+
+    The latch loader lives on ``graphinator.latch``, not the module, so it is patched on its own.
+    Without it the in-memory latch reports no signals, and no stamped dump ever qualifies.
+    """
+    for name, helper in _REAL_REFRESH_HELPERS.items():
+        monkeypatch.setattr(graphinator, name, helper)
+    monkeypatch.setattr(graphinator.latch, "load", _LOAD_EXTRACTION_SIGNALS)
+
+
 DUMP = "20261101"
 MAINTAINED_AT = "2026-11-04T23:46:15.057Z"
 
@@ -1629,8 +1641,7 @@ async def stamped_dump(neo4j_driver: AsyncDriver, monkeypatch: pytest.MonkeyPatc
     await rows(neo4j_driver, ARTIST_STATS_SEED)
     async with neo4j_driver.session(database="neo4j") as session:
         await (await session.run(STAMPED_DUMP_SEED, version=DUMP, maintained_at=MAINTAINED_AT)).consume()
-    for name, helper in _REAL_REFRESH_HELPERS.items():
-        monkeypatch.setattr(graphinator, name, helper)
+    use_real_refresh_helpers(monkeypatch)
     monkeypatch.setattr(graphinator, "graph", neo4j_driver)
     monkeypatch.setattr(graphinator, "batch_processor", None)
     monkeypatch.setattr(graphinator, "post_import_maintenance_task", None)
@@ -1733,8 +1744,7 @@ async def test_a_failed_refresh_keeps_the_stamp_and_resumes_after_its_last_page(
     # The next start: the committed page is not redone, and the Label sweep does not rerun.
     monkeypatch.undo()
     monkeypatch.setattr(graphinator, "graph", stamped_dump)
-    for name, helper in _REAL_REFRESH_HELPERS.items():
-        monkeypatch.setattr(graphinator, name, helper)
+    use_real_refresh_helpers(monkeypatch)
     monkeypatch.setattr(graphinator, "stats_refresh_task", None)
     monkeypatch.setattr(graphinator, "MAINTENANCE_SETTLE_SECONDS", 0.0)
     monkeypatch.setattr(graphinator, "ARTIST_STATS_PAGE_SIZE", 2)
@@ -1883,8 +1893,7 @@ async def test_the_marker_appears_only_once_every_label_has_its_edges(stamped_du
 
     monkeypatch.undo()
     monkeypatch.setattr(graphinator, "graph", stamped_dump)
-    for name, helper in _REAL_REFRESH_HELPERS.items():
-        monkeypatch.setattr(graphinator, name, helper)
+    use_real_refresh_helpers(monkeypatch)
     monkeypatch.setattr(graphinator, "stats_refresh_task", None)
     monkeypatch.setattr(graphinator, "MAINTENANCE_SETTLE_SECONDS", 0.0)
     assert await graphinator.resume_stats_refresh() is True

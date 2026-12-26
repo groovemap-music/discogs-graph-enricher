@@ -283,6 +283,7 @@ def reset_global_state() -> Iterator[None]:
         g.neo4j_verified = False
         g.rabbitmq_verified = False
         g.outage_backoff.reset()
+        g.marker_backoff.reset()
         g.config = None
         g.message_counts = {"artists": 0, "labels": 0, "masters": 0, "releases": 0}
         g.last_message_time = {"artists": 0.0, "labels": 0.0, "masters": 0.0, "releases": 0.0}
@@ -351,22 +352,24 @@ def instant_maintenance_delays() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def reset_post_import_maintenance_task() -> Iterator[None]:
-    """Clear the detached post-import maintenance task between tests.
+    """Clear the detached post-import maintenance and stats refresh tasks between tests.
 
     Post-import maintenance runs in its own task so the extraction_complete
-    delivery can be acked immediately. The task handle is
-    module-level and single-flight, so a leaked handle from one test would make
-    the next test's trigger a no-op — or have it await the wrong task.
+    delivery can be acked immediately, and a stats refresh has its own slot. Both
+    handles are module-level and single-flight, so a leaked handle from one test
+    would make the next test's trigger a no-op — or have it await the wrong task.
     """
     import graphinator.graphinator as g
 
     g.post_import_maintenance_task = None
+    g.stats_refresh_task = None
     g.maintenance_tasks = set()
     yield
-    task = g.post_import_maintenance_task
-    if task is not None and not task.done():
-        task.cancel()
+    for task in (g.post_import_maintenance_task, g.stats_refresh_task, *g.maintenance_tasks):
+        if task is not None and not task.done():
+            task.cancel()
     g.post_import_maintenance_task = None
+    g.stats_refresh_task = None
     g.maintenance_tasks = set()
 
 
