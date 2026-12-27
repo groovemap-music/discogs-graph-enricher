@@ -3,6 +3,30 @@
 All notable changes to this repository will be recorded here by Commitizen from
 Conventional Commits.
 
+## v0.11.1 (2026-12-27)
+
+### Release notes
+
+#### Before you upgrade
+
+- **Deploy this release before or together with catalog-api v0.21.0.** That catalog-api release leaves records marked `removed_from_discogs` out of graph reads. With discogs-graph-enricher v0.11.0 still running, a record whose new copy failed to load is wrongly marked removed, and catalog-api v0.21.0 then hides it from those reads.
+- **Replay dead letters; never purge them.** A replayed copy is stamped and clears a `removed_from_discogs` mark that v0.11.0 set on it, even when its content is unchanged. A purged record stays absent from the dump, and the next complete dump that finds the DLQ empty marks it removed.
+- **Dead letters block removed-record marking for their type.** While a type's `.dlq` holds messages, nothing of that type is marked: the step logs a warning with the type and the DLQ count and moves on. An unreadable broker fails the step, and the step is retried. Leftover dead letters from before the upgrade block marking until they are replayed. A type skipped for one dump is marked by the next dump that completes with an empty DLQ.
+- **The first Discogs load after upgrading from a release before v0.11.0 rewrites every record of the dump that the graph already holds.** Nodes written before v0.11.0 carry no `projection_version`, so the projection gate re-projects them even when their content is unchanged. Expect that load to take as long as a full load.
+- **Known limit:** a dump version that already completed (`DISCOGS_RELOAD_VERSION` in discogs-ingestion) does not run post-import maintenance again, so removed-record marking does not run for it. `_is_extraction_maintained` skips a version that is already stamped.
+
+#### Other changes
+
+- The dead-letter depth check opens its own short-lived broker connection, so it does not disturb the consumer's idle state.
+- `docs/database-resilience.md` and the graphinator README now describe removed-record marking and say replay, not purge.
+
+### Fix
+
+- **types**: satisfy mypy on the DLQ depth read
+- **maintenance**: read the DLQ over its own connection, not the service's
+- **maintenance**: say replay, not purge, and test the DLQ depth read on real RabbitMQ
+- **maintenance**: never mark records removed while a type's DLQ holds dead letters
+
 ## v0.11.0 (2026-12-25)
 
 ### Release notes
