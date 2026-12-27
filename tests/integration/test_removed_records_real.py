@@ -148,11 +148,11 @@ async def test_a_skipped_record_is_stamped_but_not_reprojected(neo4j_driver: Asy
 
 
 def dlq_depths(monkeypatch: pytest.MonkeyPatch, depths: dict[str, int | None]) -> None:
-    async def depth(data_type: str, *, dead_letter: bool = False) -> int | None:
-        assert dead_letter, "marking must read the dead-letter queue, not the work queue"
+    async def depth(data_type: str) -> int | None:
         return depths.get(data_type, 0)
 
-    monkeypatch.setattr(graphinator, "queue_depth", depth)
+    # No broker by design: these tests are about the graph. The real read is test_dead_letter_depth_real.
+    monkeypatch.setattr(graphinator, "dead_letter_depth", depth)
 
 
 @pytest.fixture(autouse=True)

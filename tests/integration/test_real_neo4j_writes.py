@@ -1636,7 +1636,7 @@ CREATE (:MaintenanceCheckpoint {step: step, run_key: $version, cursor: 'zzz', si
 
 
 @pytest_asyncio.fixture
-async def stamped_dump(neo4j_driver: AsyncDriver, monkeypatch: pytest.MonkeyPatch) -> AsyncDriver:
+async def stamped_dump(neo4j_driver: AsyncDriver, monkeypatch: pytest.MonkeyPatch, broker_dead_letter_queues: None) -> AsyncDriver:  # noqa: ARG001
     """A stamped dump on real Neo4j, with the real latch helpers and no refresh running."""
     await rows(neo4j_driver, ARTIST_STATS_SEED)
     async with neo4j_driver.session(database="neo4j") as session:

@@ -475,8 +475,8 @@ def types_awaiting_marker() -> list[str]:
     return [t for t in DATA_TYPES if t in completed_files and t not in consumer_tags and t not in extraction_signalled]
 
 
-async def queue_depth(data_type: str, *, dead_letter: bool = False) -> int | None:
-    """Return the messages ready on one type's queue (or its dead-letter queue), or None if the broker cannot say.
+async def queue_depth(data_type: str) -> int | None:
+    """Return the messages ready on one type's queue, or None if the broker cannot say.
 
     A new channel, because a passive declare reads the live count only on a channel that does
     not know the queue yet.
@@ -487,8 +487,7 @@ async def queue_depth(data_type: str, *, dead_letter: bool = False) -> int | Non
     channel = None
     try:
         channel = await connection.channel()
-        name = catalog_dead_letter_queue_name("graphinator", data_type) if dead_letter else catalog_queue_name("graphinator", data_type)
-        declared = await channel.declare_queue(name=name, passive=True, robust=False)
+        declared = await channel.declare_queue(name=catalog_queue_name("graphinator", data_type), passive=True, robust=False)
         return int(declared.declaration_result.message_count)
     except Exception as error:
         logger.warning("⚠️ Could not read the queue depth", data_type=data_type, error_type=type(error).__name__)
@@ -497,6 +496,31 @@ async def queue_depth(data_type: str, *, dead_letter: bool = False) -> int | Non
         if channel is not None:
             with contextlib.suppress(Exception):
                 await channel.close()
+
+
+async def dead_letter_depth(data_type: str) -> int | None:
+    """Return the messages in one type's dead-letter queue, or None if the broker cannot be reached.
+
+    Opens its own short-lived connection: the service closes ``active_connection`` on purpose
+    once every type is idle, and maintenance runs long after that. It never touches
+    ``active_connection``, ``active_channel`` or the idle state.
+    """
+    if config is None:
+        return None
+    manager = AsyncResilientRabbitMQ(connection_url=config.amqp_connection, max_retries=3, heartbeat=600, connection_attempts=3, retry_delay=2.0)
+    connection = None
+    try:
+        connection = await manager.connect()
+        channel = await connection.channel()
+        declared = await channel.declare_queue(name=catalog_dead_letter_queue_name("graphinator", data_type), passive=True, robust=False)
+        return int(declared.declaration_result.message_count)
+    except Exception as error:
+        logger.warning("⚠️ Could not read the dead-letter queue depth", data_type=data_type, error_type=type(error).__name__)
+        return None
+    finally:
+        if connection is not None:
+            with contextlib.suppress(Exception):
+                await connection.close()
 
 
 async def recover_parked_markers() -> bool:
@@ -2024,7 +2048,7 @@ async def mark_removed_records() -> bool:
         # A record whose new copy was dead-lettered was never stamped, so it would read as absent
         # from this dump. Dead letters also reach the DLQ with no word to this code (the broker's
         # delivery limit, a restart in between), so the durable signal is the DLQ itself.
-        dead_letters = await queue_depth(data_type, dead_letter=True)
+        dead_letters = await dead_letter_depth(data_type)
         if dead_letters is None:
             logger.error("❌ Not marking removed records: the dead-letter queue could not be read, will retry", label=label, version=version)
             ok = False
