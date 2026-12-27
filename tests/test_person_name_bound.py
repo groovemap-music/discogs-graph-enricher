@@ -40,7 +40,7 @@ def test_credit_rows_carry_the_bounded_name_and_keep_the_credit() -> None:
     assert [row["role"] for row in rows] == ["Producer", "Mixed By"]
     assert rows[0]["name"] == bound_person_name(long_name)
     assert len(rows[0]["name"].encode()) <= PERSON_NAME_MAX_BYTES
-    assert rows[0]["artist_id"] == 7
+    assert rows[0]["artist_id"] == "7"
     assert rows[1]["name"] == "Flood"
 
 

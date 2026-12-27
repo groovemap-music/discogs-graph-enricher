@@ -232,7 +232,7 @@ See the [performance guide](../docs/performance-guide.md) for detailed tuning gu
 - `CREDITED_TO` - Release credited to a company that made the physical article (properties: `role`, `role_category`, `source`). `role` and `source` are both part of the merge pattern, so a company credited under two roles is two edges to one node and each catalog writes and prunes only its own edges
 - `SAME_AS` - Person is the same entity as an Artist (linked via Discogs artist ID)
 
-A re-imported artist or label prunes the `MEMBER_OF`, `ALIAS_OF` and `SUBLABEL_OF` edges its new version no longer lists, on its own side only: `members`, `groups`, `aliases`, `parentLabel` and `sublabels`. Discogs states a membership and a label hierarchy at both ends, so either record may remove the edge. `MEMBER_OF` is shared with the MusicBrainz enricher: an edge MusicBrainz claims (`source = 'musicbrainz'`) is kept and marked `mb_created`, so MusicBrainz can delete it when it withdraws it too, and a Discogs write that asserts a membership removes `mb_created`.
+A re-imported artist or label prunes the `MEMBER_OF`, `ALIAS_OF` and `SUBLABEL_OF` edges its new version no longer lists, on its own side only: `members`, `groups`, `aliases`, `parentLabel` and `sublabels`. The producer leaves a list out of a record when it is empty, so a missing key means the same as an empty list. Discogs states a membership and a label hierarchy at both ends, so each end writes its own flag on the edge (`listed_by_group` and `listed_by_member` on `MEMBER_OF`, `listed_by_parent` and `listed_by_child` on `SUBLABEL_OF`) and a record clears only its own. The edge is deleted when no flag is left: it exists while at least one end's latest record lists it, in whichever order the two records arrive. `ALIAS_OF` has one asserting record, so it needs no flag. `MEMBER_OF` is shared with the MusicBrainz enricher: an edge MusicBrainz claims (`source = 'musicbrainz'`) is never deleted here. When the last Discogs end drops it, it is marked `mb_created`, so MusicBrainz can delete it when it withdraws it too, and a Discogs write that asserts a membership removes `mb_created`. Readers match these edges by type; the flags are bookkeeping and no reader needs them.
 
 #### Created by API Syncer
 
@@ -355,7 +355,16 @@ DATA_TYPES = ["artists", "labels", "masters", "releases"]
   written for unchanged content.** The next import then re-projects every record once
   (the write cost of a full load, logged as "Re-projecting unchanged records an older
   projection wrote"), and later imports skip unchanged records again. The first import
-  after version 1 shipped re-projects every node written before it.
+  after version 1 shipped re-projects every node written before it. Version 2 gives
+  `MEMBER_OF` and `SUBLABEL_OF` their per-end flags (above) and writes every reference id as
+  text. The first import after the upgrade re-projects every artist, label, master and
+  release once. An edge written before the flags carries none: the end that lists it sets
+  its flag when re-projected, and an end that does not list it deletes it unless the other
+  end's flag is set, so after both ends are re-projected, in either order, the edge is there
+  exactly when one of them lists it. A reference an older version wrote under an integer id
+  became a second node beside the real one: the re-projected release, artist or label
+  prunes its edges to it, and the stub cleanup (above) deletes it once it has none, in the
+  same import. A stub still holding an edge a record outside the dump left behind is kept.
 
 ### 🧹 Post-Extraction Cleanup
 

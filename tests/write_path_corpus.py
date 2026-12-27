@@ -60,11 +60,15 @@ _FIRST: dict[str, list[dict[str, Any]]] = {
         {"id": "A2", "name": "Member", "sha256": "a2-v1", "groups": [{"id": "A1"}]},
         # No name: neither path may invent one.
         {"id": "A5", "sha256": "a5-v1"},
+        # Referenced below by the JSON integer 77: one node, whatever the reference's type.
+        {"id": "77", "name": "Integer Artist", "sha256": "a77-v1"},
     ],
     "labels": [
         {"id": "L1", "name": "Parent", "sha256": "l1-v1", "sublabels": [{"id": "L2"}, {"id": "L3"}]},
         {"id": "L2", "name": "Child", "sha256": "l2-v1", "parentLabel": {"id": "L1", "name": "Parent"}},
         {"id": "L4", "sha256": "l4-v1"},
+        # The catalog contract's own release fixture sends this label's id as an integer.
+        {"id": "895", "name": "Integer Label", "sha256": "l895-v1"},
     ],
     "masters": [
         {
@@ -99,6 +103,13 @@ _FIRST: dict[str, list[dict[str, Any]]] = {
                 {"name": "", "role": "Mastered By"},
             ],
         },
+        # Reference ids as JSON integers, the type the catalog contract's release fixture uses.
+        {
+            "id": "10",
+            "sha256": "r10-v1",
+            "artists": [{"id": 77, "name": "Integer Artist"}],
+            "labels": [{"id": 895, "name": "Integer Label", "catno": "PB 41447"}],
+        },
         # Masterless (the Discogs "0" sentinel), no labels, no title, no year, blank country.
         {"id": "9", "sha256": "r9-v1", "master_id": "0", "country": "  ", "genres": ["Jazz"], "styles": ["Bebop", "Hard Bop"]},
     ],
@@ -108,15 +119,16 @@ _FIRST: dict[str, list[dict[str, Any]]] = {
 def _second() -> dict[str, list[dict[str, Any]]]:
     """The second import: changed hashes, dropped and added associations.
 
-    ``MEMBER_OF`` and ``SUBLABEL_OF`` are asserted by both ends, and a Discogs dump drops such
-    a relation from both records at once (see :mod:`graphinator.relationship_projection`), so
-    this round does too. Ends that contradict each other would make the result depend on
-    arrival order on either path, across batch boundaries as much as between the paths.
+    ``MEMBER_OF`` and ``SUBLABEL_OF`` are asserted by both ends, and an edge goes only when
+    neither end's latest record lists it (see :mod:`graphinator.relationship_projection`), so
+    this round drops each such relation from both records, one with an empty list and one
+    with the key left out, as the producer does.
     """
     rounds = copy.deepcopy(_FIRST)
     artists = {record["id"]: record for record in rounds["artists"]}
     artists["A1"].update(sha256="a1-v2", members=[{"id": "A3"}], aliases=[])
-    artists["A2"].update(sha256="a2-v2", groups=[])
+    artists["A2"].update(sha256="a2-v2")
+    del artists["A2"]["groups"]
     artists["A5"].update(sha256="a5-v2", name="Now Named")
     labels = {record["id"]: record for record in rounds["labels"]}
     labels["L1"].update(sha256="l1-v2", sublabels=[])

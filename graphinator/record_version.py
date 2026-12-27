@@ -73,7 +73,7 @@ copy older than it is older than what the graph holds."""
 STORED_STATE_COLUMNS = f"n.{HASH_FIELD} AS hash, {CONFIRMED_VERSION} AS version, n.{PROJECTION_VERSION_FIELD} AS projection"
 """What the gate reads from a node ``n``: its hash, confirmed dump version and projection version."""
 
-PROJECTION_VERSION = 1
+PROJECTION_VERSION = 2
 """The version of what the projection writes for a given record content.
 
 Raise it in any change that alters the nodes, properties or edges written for a
@@ -87,6 +87,11 @@ Versions:
    re-projected once, which brings the projection fixes that shipped before it (for
    example the artist and label edge prunes) to records whose content has not
    changed since they were written.
+2. ``MEMBER_OF`` and ``SUBLABEL_OF`` edges record which end asserts them
+   (``listed_by_group``/``listed_by_member``, ``listed_by_parent``/``listed_by_child``),
+   a record without a list key withdraws its own end like an empty list, and reference
+   ids are written as text. Re-projecting both ends gives every edge its flags, and
+   detaches the nodes an older version wrote under an integer id.
 """
 
 _DUMP_VERSION = re.compile(r"[0-9]{8}")
