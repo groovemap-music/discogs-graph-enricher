@@ -476,7 +476,10 @@ class TestProjectionVersion:
     async def test_the_batch_path_reprojects_an_unchanged_record_an_older_projection_wrote(self, data_type: str, stored_projection: Any) -> None:
         graph = FakeGraph({"7": ("h", NEW, stored_projection)})
 
-        assert await project(graph, data_type, record(data_type, "7", "h", NEW, genres=["Jazz"])) == [Settlement.ACK]
+        # An artist or label is pruned only for the lists its record carries.
+        lists = {"artists": {"members": []}, "labels": {"sublabels": []}}.get(data_type, {})
+
+        assert await project(graph, data_type, record(data_type, "7", "h", NEW, genres=["Jazz"], **lists)) == [Settlement.ACK]
 
         [written] = graph.tx.rows(NODE_WRITES[data_type], NODE_ROWS[data_type])
         assert (written["id"], written["sha256"]) == ("7", "h")

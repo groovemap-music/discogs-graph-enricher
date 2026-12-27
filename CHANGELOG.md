@@ -3,6 +3,17 @@
 All notable changes to this repository will be recorded here by Commitizen from
 Conventional Commits.
 
+## Unreleased
+
+### Release notes
+
+#### Before you upgrade
+
+- **The first import after this release re-projects every artist, label, master and release once.** `PROJECTION_VERSION` is 2, so records Discogs has not edited are written again, with all their prunes: the write cost of a full load, logged as "Re-projecting unchanged records an older projection wrote". Later imports skip unchanged records again.
+- **`MEMBER_OF` and `SUBLABEL_OF` edges carry which end lists them.** A membership or label hierarchy exists while at least one end's latest record lists it, and a record with no `members`, `groups`, `parentLabel` or `sublabels` key withdraws its own end, as discogs-ingestion leaves an empty list out. Existing edges get their flags during that import. Readers match these edges by type and need no change.
+- **The MusicBrainz enricher pins this service's `MEMBER_OF` statements.** Re-pin them in musicbrainz-graph-enricher (`scripts/pin-discogs-memberships.py`) from the commit that ships this release.
+- **Nodes an older version wrote under an integer reference id are cleaned up by the same import.** Their edges are pruned when the records that referenced them are re-projected, and the stub cleanup then deletes the empty nodes.
+
 ## v0.11.2 (2026-12-27)
 
 ### Release notes

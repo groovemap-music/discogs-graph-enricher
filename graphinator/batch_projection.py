@@ -53,6 +53,7 @@ from graphinator.record_version import (
     seen_rows,
     stamp_cypher,
 )
+from graphinator.reference_id import reference_id, reference_ids
 from graphinator.reference_name import reference_name
 from graphinator.relationship_projection import artist_prunes, label_prunes
 
@@ -121,8 +122,8 @@ def _release_prune_record(release: dict[str, Any]) -> dict[str, Any]:
     master = usable_master_id(release.get("master_id"))
     return {
         "key": release["id"],
-        "artists": [a["id"] for a in (release.get("artists") or []) if a.get("id")],
-        "labels": [x["id"] for x in (release.get("labels") or []) if x.get("id")],
+        "artists": reference_ids(release.get("artists")),
+        "labels": reference_ids(release.get("labels")),
         "masters": [] if master is None else [master],
         "genres": [g for g in (release.get("genres") or []) if g],
         "styles": [st for st in (release.get("styles") or []) if st],
@@ -205,11 +206,11 @@ async def write_artists(tx: Any, artists: list[dict[str, Any]]) -> None:
     for artist in artists:
         if artist.get("members"):
             for member in artist["members"]:
-                if member.get("id"):
+                if (ref_id := reference_id(member)) is not None:
                     members_data.append(
                         {
                             "artist_id": artist["id"],
-                            "member_id": member["id"],
+                            "member_id": ref_id,
                         }
                     )
     if members_data:
@@ -219,6 +220,7 @@ async def write_artists(tx: Any, artists: list[dict[str, Any]]) -> None:
             MATCH (a:Artist {id: rel.artist_id})
             MERGE (m:Artist {id: rel.member_id})
             MERGE (m)-[r:MEMBER_OF]->(a)
+            SET r.listed_by_group = true
             REMOVE r.mb_created
             """,
             members=members_data,
@@ -229,11 +231,11 @@ async def write_artists(tx: Any, artists: list[dict[str, Any]]) -> None:
     for artist in artists:
         if artist.get("groups"):
             for group in artist["groups"]:
-                if group.get("id"):
+                if (ref_id := reference_id(group)) is not None:
                     groups_data.append(
                         {
                             "artist_id": artist["id"],
-                            "group_id": group["id"],
+                            "group_id": ref_id,
                         }
                     )
     if groups_data:
@@ -243,6 +245,7 @@ async def write_artists(tx: Any, artists: list[dict[str, Any]]) -> None:
             MATCH (a:Artist {id: rel.artist_id})
             MERGE (g:Artist {id: rel.group_id})
             MERGE (a)-[r:MEMBER_OF]->(g)
+            SET r.listed_by_member = true
             REMOVE r.mb_created
             """,
             groups=groups_data,
@@ -253,11 +256,11 @@ async def write_artists(tx: Any, artists: list[dict[str, Any]]) -> None:
     for artist in artists:
         if artist.get("aliases"):
             for alias in artist["aliases"]:
-                if alias.get("id"):
+                if (ref_id := reference_id(alias)) is not None:
                     aliases_data.append(
                         {
                             "artist_id": artist["id"],
-                            "alias_id": alias["id"],
+                            "alias_id": ref_id,
                         }
                     )
     if aliases_data:
@@ -303,11 +306,11 @@ async def write_labels(tx: Any, labels: list[dict[str, Any]]) -> None:
     parent_data = []
     for label in labels:
         parent = label.get("parentLabel")
-        if parent and parent.get("id"):
+        if (parent_id := reference_id(parent)) is not None:
             parent_data.append(
                 {
                     "label_id": label["id"],
-                    "parent_id": parent["id"],
+                    "parent_id": parent_id,
                 }
             )
     if parent_data:
@@ -316,7 +319,8 @@ async def write_labels(tx: Any, labels: list[dict[str, Any]]) -> None:
             UNWIND $parents AS rel
             MATCH (l:Label {id: rel.label_id})
             MERGE (p:Label {id: rel.parent_id})
-            MERGE (l)-[:SUBLABEL_OF]->(p)
+            MERGE (l)-[r:SUBLABEL_OF]->(p)
+            SET r.listed_by_child = true
             """,
             parents=parent_data,
         )
@@ -326,11 +330,11 @@ async def write_labels(tx: Any, labels: list[dict[str, Any]]) -> None:
     for label in labels:
         if label.get("sublabels"):
             for sublabel in label["sublabels"]:
-                if sublabel.get("id"):
+                if (ref_id := reference_id(sublabel)) is not None:
                     sublabel_data.append(
                         {
                             "label_id": label["id"],
-                            "sublabel_id": sublabel["id"],
+                            "sublabel_id": ref_id,
                         }
                     )
     if sublabel_data:
@@ -339,7 +343,8 @@ async def write_labels(tx: Any, labels: list[dict[str, Any]]) -> None:
             UNWIND $sublabels AS rel
             MATCH (l:Label {id: rel.label_id})
             MERGE (s:Label {id: rel.sublabel_id})
-            MERGE (s)-[:SUBLABEL_OF]->(l)
+            MERGE (s)-[r:SUBLABEL_OF]->(l)
+            SET r.listed_by_parent = true
             """,
             sublabels=sublabel_data,
         )
@@ -380,7 +385,7 @@ async def write_masters(tx: Any, masters: list[dict[str, Any]]) -> None:
         rel_type="BY",
         target_label="Artist",
         target_key="id",
-        desired=lambda m: [a["id"] for a in (m.get("artists") or []) if a.get("id")],
+        desired=lambda m: reference_ids(m.get("artists")),
     )
     await prune_stale_edges(
         tx,
@@ -406,11 +411,11 @@ async def write_masters(tx: Any, masters: list[dict[str, Any]]) -> None:
     for master in masters:
         if master.get("artists"):
             for artist in master["artists"]:
-                if artist.get("id"):
+                if (ref_id := reference_id(artist)) is not None:
                     artist_data.append(
                         {
                             "master_id": master["id"],
-                            "artist_id": artist["id"],
+                            "artist_id": ref_id,
                         }
                     )
     if artist_data:
@@ -533,16 +538,16 @@ def prepare_release(release: dict[str, Any]) -> dict[str, Any]:
     # `country` is the release's country as received (ADR 0011), normalized so a blank
     # value removes the property rather than storing "".
     prepared["country"] = release_country(release)
-    # Per-release metadata bag — populated only with non-null keys. The cypher uses
-    # `SET r += release.metadata`, which merges only the keys present, so absent fields
-    # don't wipe an existing value (in Neo4j, SET k = null deletes the property). Future
-    # per-release fields just add a key here.
+    # Per-release metadata bag. The cypher uses `SET r += release.metadata`: a key holding
+    # None removes the property (in Neo4j a null value deletes it), and a key left out of the
+    # bag leaves whatever another writer set. `catalog_number` is owned by this service, so it
+    # is always present. Future per-release fields add a key here.
     raw_labels = release.get("labels") or []
     first_label = raw_labels[0] if isinstance(raw_labels, list) and raw_labels else {}
     catno = first_label.get("catno") if isinstance(first_label, dict) else None
-    release_metadata: dict[str, Any] = {}
-    if catno:
-        release_metadata["catalog_number"] = catno
+    # A release whose new version has no catalog number writes None, which removes the
+    # property this service owns instead of keeping the number Discogs withdrew.
+    release_metadata: dict[str, Any] = {"catalog_number": catno or None}
     prepared["metadata"] = release_metadata
     return prepared
 
@@ -561,7 +566,7 @@ async def write_releases(tx: Any, records: list[dict[str, Any]]) -> None:
     # merges the per-release metadata bag (catalog_number today,
     # potentially more fields tomorrow). Only keys present in the
     # bag are written — absent keys don't wipe existing values
-    # that the per-user sync pipeline may have set.
+    # that the per-user sync pipeline may have set; a None value clears one.
     await tx.run(
         """
         UNWIND $releases AS release
@@ -595,11 +600,11 @@ async def write_releases(tx: Any, records: list[dict[str, Any]]) -> None:
     for release in releases:
         if release.get("artists"):
             for artist in release["artists"]:
-                if artist.get("id"):
+                if (ref_id := reference_id(artist)) is not None:
                     artist_data.append(
                         {
                             "release_id": release["id"],
-                            "artist_id": artist["id"],
+                            "artist_id": ref_id,
                             "artist_name": reference_name(artist),
                         }
                     )
@@ -621,11 +626,11 @@ async def write_releases(tx: Any, records: list[dict[str, Any]]) -> None:
     for release in releases:
         if release.get("labels"):
             for label in release["labels"]:
-                if label.get("id"):
+                if (ref_id := reference_id(label)) is not None:
                     label_data.append(
                         {
                             "release_id": release["id"],
-                            "label_id": label["id"],
+                            "label_id": ref_id,
                             "label_name": reference_name(label),
                         }
                     )

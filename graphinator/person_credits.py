@@ -34,6 +34,8 @@ import structlog
 from common.credit_roles import ALL_CATEGORIES, categorize_role
 from common.person_names import strip_person_name
 
+from graphinator.reference_id import reference_id
+
 
 logger = structlog.get_logger(__name__)
 
@@ -118,7 +120,7 @@ def person_credit_rows(release_id: Any, extraartists: list[dict[str, Any]] | Non
             "category": categorize_role(role),
             "release_id": release_id,
         }
-        if artist_id := credit.get("id"):
+        if (artist_id := reference_id(credit)) is not None:
             row["artist_id"] = artist_id
         rows.append(row)
     if padding_only:

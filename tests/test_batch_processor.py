@@ -1674,7 +1674,7 @@ class TestReleaseCatalogNumber:
 
     @pytest.mark.asyncio
     async def test_release_metadata_empty_when_labels_empty(self) -> None:
-        """labels=[] → metadata is {} on the payload (SET r += {} is a no-op)."""
+        """labels=[] → catalog_number is None on the payload (SET r += {k: null} removes it)."""
         mock_driver, mock_session = create_async_session_mock()
         mock_result = create_async_result_mock([{"id": "R2", "hash": None}])
         mock_session.run = AsyncMock(return_value=mock_result)
@@ -1686,11 +1686,11 @@ class TestReleaseCatalogNumber:
         await processor._process_releases_batch([msg])
 
         _, first_kwargs = captured[0]
-        assert first_kwargs["releases"][0]["metadata"] == {}
+        assert first_kwargs["releases"][0]["metadata"] == {"catalog_number": None}
 
     @pytest.mark.asyncio
     async def test_release_metadata_empty_when_labels_missing(self) -> None:
-        """`labels` key entirely absent → metadata is {} on the payload."""
+        """`labels` key entirely absent → catalog_number is None on the payload."""
         mock_driver, mock_session = create_async_session_mock()
         mock_result = create_async_result_mock([{"id": "R3", "hash": None}])
         mock_session.run = AsyncMock(return_value=mock_result)
@@ -1702,11 +1702,11 @@ class TestReleaseCatalogNumber:
         await processor._process_releases_batch([msg])
 
         _, first_kwargs = captured[0]
-        assert first_kwargs["releases"][0]["metadata"] == {}
+        assert first_kwargs["releases"][0]["metadata"] == {"catalog_number": None}
 
     @pytest.mark.asyncio
     async def test_release_metadata_empty_when_first_label_lacks_catno(self) -> None:
-        """labels[0] without `catno` key → metadata is {} (no KeyError, catalog_number key absent)."""
+        """labels[0] without `catno` key → catalog_number is None (no KeyError)."""
         mock_driver, mock_session = create_async_session_mock()
         mock_result = create_async_result_mock([{"id": "R4", "hash": None}])
         mock_session.run = AsyncMock(return_value=mock_result)
@@ -1718,7 +1718,7 @@ class TestReleaseCatalogNumber:
         await processor._process_releases_batch([msg])
 
         _, first_kwargs = captured[0]
-        assert first_kwargs["releases"][0]["metadata"] == {}
+        assert first_kwargs["releases"][0]["metadata"] == {"catalog_number": None}
 
     @pytest.mark.asyncio
     async def test_release_uses_first_label_catno(self) -> None:

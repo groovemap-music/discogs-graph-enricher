@@ -2101,7 +2101,7 @@ async def relationship_edges(driver: AsyncDriver) -> set[tuple[str, str, str, st
 async def write_one(driver: AsyncDriver, path: str, data_type: str, record: dict[str, Any]) -> None:
     """Deliver one record through the single-record or the batch write path."""
     if path == "single":
-        process = {"artists": process_artist, "labels": process_label}[data_type]
+        process = {"artists": process_artist, "labels": process_label, "releases": process_release}[data_type]
         async with driver.session(database="neo4j") as session:
             await session.execute_write(process, record)
         return
@@ -2151,3 +2151,193 @@ async def test_relationships_a_newer_record_no_longer_lists_are_withdrawn(neo4j_
         ("L", "SUBLABEL_OF", "P2", None, None),
         ("S1", "SUBLABEL_OF", "L", None, None),
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+async def test_integer_reference_ids_land_on_the_text_keyed_nodes(neo4j_driver: AsyncDriver, path: str) -> None:
+    """The catalog contract's release fixture sends the label id as the integer 895: one Label node, not two."""
+    stamp = {"dump_version": "20260101"}
+    await write_one(neo4j_driver, path, "labels", {"id": "895", "name": "Real Label", "sha256": "l", **stamp})
+    await write_one(neo4j_driver, path, "artists", {"id": "77", "name": "Real Artist", "sha256": "a", **stamp})
+    await write_one(
+        neo4j_driver,
+        path,
+        "releases",
+        {
+            "id": "5",
+            "sha256": "r",
+            **stamp,
+            "labels": [{"id": 895, "name": "Real Label", "catno": "PB 41447"}],
+            "artists": [{"id": 77, "name": "Real Artist"}],
+        },
+    )
+
+    labels = await rows(neo4j_driver, "MATCH (l:Label) OPTIONAL MATCH (l)<-[:ON]-(r:Release) RETURN l.id AS id, count(r) AS releases")
+    artists = await rows(neo4j_driver, "MATCH (a:Artist) OPTIONAL MATCH (a)<-[:BY]-(r:Release) RETURN a.id AS id, count(r) AS releases")
+    assert labels == [{"id": "895", "releases": 1}]
+    assert artists == [{"id": "77", "releases": 1}]
+
+
+async def edge_properties(driver: AsyncDriver, rel_type: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """Every edge of ``rel_type`` as (start, end) -> its properties."""
+    async with driver.session(database="neo4j") as session:
+        result = await session.run(f"MATCH (a)-[r:{rel_type}]->(b) RETURN a.id AS start, b.id AS end, properties(r) AS props")
+        return {(row["start"], row["end"]): row["props"] async for row in result}
+
+
+_STAMP = {"dump_version": "20260101"}
+_NEWER = {"dump_version": "20260201"}
+_GROUP = {"id": "G", "name": "Group", "sha256": "g", **_STAMP}
+_MEMBER = {"id": "M", "name": "Member", "sha256": "m", **_STAMP}
+
+
+def _again(record: dict[str, Any], round_number: int = 2, **fields: Any) -> dict[str, Any]:
+    """A changed copy of ``record`` from a newer dump."""
+    return {**record, "sha256": f"{record['sha256']}{round_number}", **_NEWER, **fields}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+@pytest.mark.parametrize("member_first", [False, True])
+async def test_a_record_silent_about_a_list_keeps_the_other_ends_edge_in_either_order(
+    neo4j_driver: AsyncDriver, path: str, member_first: bool
+) -> None:
+    """Group G lists member M; M's own record has no `groups` key. The edge survives, whichever arrives last."""
+    group = {**_GROUP, "members": [{"id": "M"}]}
+    for record in (_MEMBER, group) if member_first else (group, _MEMBER):
+        await write_one(neo4j_driver, path, "artists", record)
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {("M", "G"): {"listed_by_group": True}}
+
+    # Delivered again with changed hashes, in the other order.
+    for record in (_again(group), _again(_MEMBER)) if member_first else (_again(_MEMBER), _again(group)):
+        await write_one(neo4j_driver, path, "artists", record)
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {("M", "G"): {"listed_by_group": True}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+@pytest.mark.parametrize("member_first", [False, True])
+async def test_a_membership_removed_at_both_ends_with_the_keys_missing_is_deleted(neo4j_driver: AsyncDriver, path: str, member_first: bool) -> None:
+    both = {"members": [{"id": "M"}], "groups": [{"id": "G"}]}
+    await write_one(neo4j_driver, path, "artists", {**_GROUP, "members": both["members"]})
+    await write_one(neo4j_driver, path, "artists", {**_MEMBER, "groups": both["groups"]})
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {("M", "G"): {"listed_by_group": True, "listed_by_member": True}}
+
+    # Removed on one end only: the edge stays on the other end's word.
+    await write_one(neo4j_driver, path, "artists", _again(_GROUP))
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {("M", "G"): {"listed_by_member": True}}
+
+    await write_one(neo4j_driver, path, "artists", {**_GROUP, "members": both["members"], "sha256": "g3", "dump_version": "20260301"})
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {("M", "G"): {"listed_by_member": True, "listed_by_group": True}}
+
+    for record in (_MEMBER, _GROUP) if member_first else (_GROUP, _MEMBER):
+        await write_one(neo4j_driver, path, "artists", _again(record, 4, dump_version="20260401"))
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+@pytest.mark.parametrize("member_first", [False, True])
+@pytest.mark.parametrize("listed", [True, False])
+async def test_a_membership_written_before_the_flags_ends_right_once_both_ends_are_reprojected(
+    neo4j_driver: AsyncDriver, path: str, member_first: bool, listed: bool
+) -> None:
+    """A version 1 edge carries no flags: it stays, flagged, if an end lists it, and goes if neither does."""
+    async with neo4j_driver.session(database="neo4j") as session:
+        await session.run("CREATE (:Artist {id: 'M'})-[:MEMBER_OF]->(:Artist {id: 'G'})")
+    group = {**_GROUP, "members": [{"id": "M"}]} if listed else _GROUP
+    for record in (_MEMBER, group) if member_first else (group, _MEMBER):
+        await write_one(neo4j_driver, path, "artists", record)
+    expected = {("M", "G"): {"listed_by_group": True}} if listed else {}
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+async def test_a_membership_musicbrainz_asserts_is_never_deleted_here(neo4j_driver: AsyncDriver, path: str) -> None:
+    await write_one(neo4j_driver, path, "artists", {**_GROUP, "members": [{"id": "M"}]})
+    await write_one(neo4j_driver, path, "artists", {**_MEMBER, "groups": [{"id": "G"}]})
+    async with neo4j_driver.session(database="neo4j") as session:
+        await session.run("MATCH (:Artist {id: 'M'})-[r:MEMBER_OF]->(:Artist {id: 'G'}) SET r.source = 'musicbrainz'")
+
+    await write_one(neo4j_driver, path, "artists", _again(_GROUP))
+    # The member's record still lists it, so Discogs still asserts it.
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {("M", "G"): {"source": "musicbrainz", "listed_by_member": True}}
+
+    await write_one(neo4j_driver, path, "artists", _again(_MEMBER, 3, dump_version="20260301"))
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {("M", "G"): {"source": "musicbrainz", "mb_created": True}}
+
+
+@pytest.mark.asyncio
+async def test_one_batch_holding_both_ends_keeps_the_edge_either_lists(neo4j_driver: AsyncDriver) -> None:
+    processor = Neo4jBatchProcessor(neo4j_driver, BatchConfig(batch_size=10, flush_interval=1))
+    messages = [pending("artists", {**_GROUP, "members": [{"id": "M"}]}), pending("artists", {**_MEMBER, "groups": []})]
+    for message in messages:
+        await enqueue(processor, message)
+    assert await processor.flush_queue("artists") is True
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {("M", "G"): {"listed_by_group": True}}
+
+    # Both ends in one later batch, now both silent: the edge goes.
+    for record in (_again(_GROUP), _again(_MEMBER)):
+        await enqueue(processor, pending("artists", record))
+    assert await processor.flush_queue("artists") is True
+    assert await edge_properties(neo4j_driver, "MEMBER_OF") == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+async def test_the_sublabel_hierarchy_follows_the_same_rule(neo4j_driver: AsyncDriver, path: str) -> None:
+    parent = {"id": "P", "name": "Parent", "sha256": "p", **_STAMP}
+    child = {"id": "C", "name": "Child", "sha256": "c", **_STAMP}
+    await write_one(neo4j_driver, path, "labels", {**parent, "sublabels": [{"id": "C"}]})
+    await write_one(neo4j_driver, path, "labels", child)
+    assert await edge_properties(neo4j_driver, "SUBLABEL_OF") == {("C", "P"): {"listed_by_parent": True}}
+
+    await write_one(neo4j_driver, path, "labels", _again(parent, 2))
+    assert await edge_properties(neo4j_driver, "SUBLABEL_OF") == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+async def test_a_catalog_number_the_new_version_lacks_is_cleared(neo4j_driver: AsyncDriver, path: str) -> None:
+    release = {"id": "5", "sha256": "r1", "dump_version": "20260101", "labels": [{"id": "L1", "name": "L", "catno": "CAT-001"}]}
+    await write_one(neo4j_driver, path, "releases", release)
+    assert await rows(neo4j_driver, "MATCH (r:Release {id: '5'}) RETURN r.catalog_number AS catno") == [{"catno": "CAT-001"}]
+
+    await write_one(neo4j_driver, path, "releases", {**release, "sha256": "r2", "dump_version": "20260201", "labels": [{"id": "L1", "name": "L"}]})
+    assert await rows(neo4j_driver, "MATCH (r:Release {id: '5'}) RETURN r.catalog_number AS catno") == [{"catno": None}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+async def test_nodes_an_older_version_wrote_under_an_integer_id_lose_their_edges_and_are_collected(
+    neo4j_driver: AsyncDriver, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version 1 left an integer-keyed stub beside the real node: re-projecting the records detaches it and the cleanup deletes it."""
+    await rows(
+        neo4j_driver,
+        """
+        CREATE (r:Release {id: '5', sha256: 'old', projection_version: 1})-[:ON]->(:Label {id: 895}),
+               (r)-[:BY]->(:Artist {id: 77}),
+               (:Label {id: '895', name: 'Real Label', sha256: 'l', projection_version: 1}),
+               (:Artist {id: '77', name: 'Real Artist', sha256: 'a', projection_version: 1}),
+               (:Artist {id: 'G', sha256: 'g', projection_version: 1})-[:MEMBER_OF]->(:Artist {id: 10})
+        """,
+    )
+    await write_one(
+        neo4j_driver,
+        path,
+        "releases",
+        {"id": "5", "sha256": "new", "labels": [{"id": 895}], "artists": [{"id": 77}], **_NEWER},
+    )
+    await write_one(neo4j_driver, path, "artists", {"id": "G", "sha256": "g2", **_NEWER})
+    monkeypatch.setattr(graphinator, "graph", neo4j_driver)
+    for data_type in ("labels", "artists"):
+        assert await graphinator.cleanup_stub_nodes(data_type) is True
+
+    assert await rows(neo4j_driver, "MATCH (n:Label|Artist) RETURN n.id AS id ORDER BY toString(n.id)") == [{"id": "77"}, {"id": "895"}, {"id": "G"}]
+    assert await rows(neo4j_driver, "MATCH (:Release {id: '5'})-[r:ON|BY]->(n) RETURN type(r) AS type, n.id AS id ORDER BY type") == [
+        {"type": "BY", "id": "77"},
+        {"type": "ON", "id": "895"},
+    ]
