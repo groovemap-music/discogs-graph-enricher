@@ -120,6 +120,8 @@ class FakePagedGraph:
             self._maybe_fail("rank_write", params)
             self.rank_writes.append(list(params["rows"]))
             return _Result([], properties_set=len(params["rows"]))
+        if "AS nodes" in cypher:
+            return _Result([{"nodes": 0 if params["version"] in self.missing_dumps else 1}])
         if "SET m.label_longevity_rank_of" in cypher:
             self._maybe_fail("rank_of", params)
             if params["version"] in self.missing_dumps:

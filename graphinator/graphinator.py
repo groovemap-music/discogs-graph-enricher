@@ -41,7 +41,7 @@ from graphinator.entity_projection import (
     process_master,
     process_release,
 )
-from graphinator.extraction_latch import EXTRACTION_LATCH_UNKNOWN_VERSION, ExtractionLatch
+from graphinator.extraction_latch import EXTRACTION_LATCH_UNKNOWN_VERSION, LEGACY_RUN, ExtractionLatch, run_is_older
 from graphinator.master_reference import NO_MASTER_ID
 from graphinator.person_credits import CREDIT_COUNT_PROPERTIES, build_credit_count_page_cypher
 from graphinator.queue_names import (
@@ -122,6 +122,9 @@ latch = ExtractionLatch(lambda: graph)
 # (see check_file_completion). Strong references are held here so the loop cannot
 # garbage-collect the task mid-flight.
 post_import_maintenance_task: asyncio.Task[bool] | None = None
+# The (version, run) the running pass is for, and the newest other one whose trigger arrived meanwhile.
+running_maintenance: tuple[str | None, str] | None = None
+pending_maintenance: tuple[str | None, str] | None = None
 stats_refresh_task: asyncio.Task[bool] | None = None
 maintenance_tasks: set[asyncio.Task[bool]] = set()
 current_task = None
@@ -782,8 +785,13 @@ async def _recover_consumers() -> None:
 MAINTENANCE_ERROR_MAX_CHARS = 500
 
 
-async def _is_extraction_maintained(version: str) -> bool:
-    """Return True when this version's ExtractionCompletion node carries maintained_at."""
+async def _latest_extraction_run(version: str) -> str:
+    """Return the newest run of ``version`` that has a latch node ("" for latch data from before runs)."""
+    return await latch.newest_run(version) or LEGACY_RUN
+
+
+async def _is_extraction_maintained(version: str, run: str = LEGACY_RUN) -> bool:
+    """Return True when this run's ExtractionCompletion node carries maintained_at."""
     if graph is None:
         return False
 
@@ -791,9 +799,11 @@ async def _is_extraction_maintained(version: str) -> bool:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
+            WHERE coalesce(m.run, '') = $run
             RETURN any(stamped IN collect(m.maintained_at IS NOT NULL) WHERE stamped) AS maintained
             """,
             version=version,
+            run=run,
         )
         record = await result.single()
     return bool(record and record["maintained"])
@@ -817,7 +827,21 @@ async def _latest_extraction_version() -> str | None:
     return None if record is None or record["version"] is None else str(record["version"])
 
 
-async def _stamp_maintenance_success(version: str) -> None:
+async def _fail_unmatched_run(session: Any, version: str, run: str, what: str) -> None:
+    """Raise for a write that matched no node of ``run``.
+
+    A node of the version that describes ANOTHER run means a newer import replaced this pass's
+    run: stop it, as superseded (never retried, never recorded as a failure of the new run).
+    No node at all is an error.
+    """
+    result = await session.run("MATCH (m:ExtractionCompletion {version: $version}) RETURN count(m) AS nodes", version=version)
+    record = await result.single()
+    if record is not None and record["nodes"]:
+        raise maintenance_paging.MaintenanceStopped(f"run {run!r} of version {version!r} was replaced by a newer run; {what} not written")
+    raise RuntimeError(f"No ExtractionCompletion node for version {version!r} to write {what} on")
+
+
+async def _stamp_maintenance_success(version: str, run: str = LEGACY_RUN) -> None:
     """Stamp maintained_at on this version's node: the durable "graph is final" signal.
 
     Idempotent: the first stamp wins (coalesce), so a re-run never moves it, and any
@@ -832,6 +856,7 @@ async def _stamp_maintenance_success(version: str) -> None:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
+            WHERE coalesce(m.run, '') = $run
             SET m.maintained_at = coalesce(m.maintained_at, datetime()),
                 m.maintenance_status = 'succeeded',
                 m.stats_version = $stats_version
@@ -839,15 +864,16 @@ async def _stamp_maintenance_success(version: str) -> None:
             RETURN count(m) AS stamped
             """,
             version=version,
+            run=run,
             stats_version=STATS_VERSION,
         )
         record = await result.single()
         await result.consume()
-    if record is None or not record["stamped"]:
-        raise RuntimeError(f"No ExtractionCompletion node for version {version!r} to stamp")
+        if record is None or not record["stamped"]:
+            await _fail_unmatched_run(session, version, run, "maintained_at")
 
 
-async def _record_maintenance_failure(version: str, error: str) -> None:
+async def _record_maintenance_failure(version: str, error: str, run: str = LEGACY_RUN) -> None:
     """Record a failed pass as maintenance_error. Never creates or moves maintained_at.
 
     A node that is already stamped is left untouched: a later failure must not
@@ -860,12 +886,13 @@ async def _record_maintenance_failure(version: str, error: str) -> None:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
-            WHERE m.maintained_at IS NULL
+            WHERE m.maintained_at IS NULL AND coalesce(m.run, '') = $run
             SET m.maintenance_status = 'failed',
                 m.maintenance_error = $error,
                 m.maintenance_failed_at = datetime()
             """,
             version=version,
+            run=run,
             error=error[:MAINTENANCE_ERROR_MAX_CHARS],
         )
         await result.consume()
@@ -887,15 +914,16 @@ async def resume_pending_maintenance() -> bool:
         version = await _latest_extraction_version()
         if version is None:
             return False
-        signals = await latch.load(version)
-        if not signals.issuperset(DATA_TYPES) or await _is_extraction_maintained(version):
+        run = await _latest_extraction_run(version)
+        signals = await latch.load(version, run)
+        if not signals.issuperset(DATA_TYPES) or await _is_extraction_maintained(version, run):
             return False
     except Exception as e:
         logger.error("❌ Could not check for interrupted post-import maintenance", error=str(e))
         return False
 
-    logger.info("♻️ Resuming interrupted post-import maintenance", version=version)
-    start_post_import_maintenance(version)
+    logger.info("♻️ Resuming interrupted post-import maintenance", version=version, run=run)
+    start_post_import_maintenance(version, run=run)
     return True
 
 
@@ -910,13 +938,15 @@ async def _stats_refresh_version() -> str | None:
     version = await _latest_extraction_version()
     if version is None:
         return None
-    signals = await latch.load(version)
-    if not signals.issuperset(DATA_TYPES) or not await _is_extraction_maintained(version):
+    run = await _latest_extraction_run(version)
+    signals = await latch.load(version, run)
+    if not signals.issuperset(DATA_TYPES) or not await _is_extraction_maintained(version, run):
         return None
     async with graph.session(database="neo4j") as session:
         result = await session.run(
-            "MATCH (m:ExtractionCompletion {version: $version}) RETURN max(m.stats_version) AS stats_version",
+            "MATCH (m:ExtractionCompletion {version: $version}) WHERE coalesce(m.run, '') = $run RETURN max(m.stats_version) AS stats_version",
             version=version,
+            run=run,
         )
         record = await result.single()
     return None if record is not None and record["stats_version"] == STATS_VERSION else version
@@ -938,10 +968,10 @@ async def resume_stats_refresh() -> bool:
         return False
     if version is None:
         return False
-    return start_stats_refresh(version)
+    return start_stats_refresh(version, await _latest_extraction_run(version))
 
 
-def start_stats_refresh(version: str) -> bool:
+def start_stats_refresh(version: str, run: str = LEGACY_RUN) -> bool:
     """Launch a stats refresh as a detached task unless maintenance or a refresh is running.
 
     It has its own slot because start_post_import_maintenance drops a trigger while its slot
@@ -957,7 +987,7 @@ def start_stats_refresh(version: str) -> bool:
         return False
 
     logger.info("♻️ Refreshing stats on the newest dump", version=version, stats_version=STATS_VERSION)
-    task = asyncio.create_task(run_stats_refresh(version))
+    task = asyncio.create_task(run_stats_refresh(version, run))
     stats_refresh_task = task
     maintenance_tasks.add(task)
     task.add_done_callback(maintenance_tasks.discard)
@@ -988,7 +1018,7 @@ def _stop_if_superseded(version: str) -> maintenance_paging.BeforePage:
     return before_page
 
 
-async def _stamp_stats_version(version: str) -> None:
+async def _stamp_stats_version(version: str, run: str = LEGACY_RUN) -> None:
     """Record that ``version`` carries the current stats. Never touches maintained_at."""
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
@@ -997,19 +1027,21 @@ async def _stamp_stats_version(version: str) -> None:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
+            WHERE coalesce(m.run, '') = $run
             SET m.stats_version = $stats_version
             RETURN count(m) AS stamped
             """,
             version=version,
+            run=run,
             stats_version=STATS_VERSION,
         )
         record = await result.single()
         await result.consume()
-    if record is None or not record["stamped"]:
-        raise RuntimeError(f"No ExtractionCompletion node for version {version!r} to stamp")
+        if record is None or not record["stamped"]:
+            await _fail_unmatched_run(session, version, run, "stats_version")
 
 
-async def run_stats_refresh(version: str) -> bool:
+async def run_stats_refresh(version: str, run: str = LEGACY_RUN) -> bool:
     """Bring the stats of a stamped dump up to STATS_VERSION, retrying on failure.
 
     Runs every stats sweep (Genre, Style and Label, then Artist), so a dump stamped by any
@@ -1022,8 +1054,9 @@ async def run_stats_refresh(version: str) -> bool:
     Returns:
         True if the stats are current and stamped; False if the refresh failed or stopped.
     """
-    run_key_token = _maintenance_run_key.set(maintenance_run_key(version))
+    run_key_token = _maintenance_run_key.set(maintenance_run_key(version, run))
     version_token = _maintenance_version.set(version)
+    run_token = _maintenance_run.set(run)
     guard_token = _maintenance_before_page.set(_stop_if_superseded(version))
     try:
         for attempt in range(1, POST_IMPORT_MAINTENANCE_MAX_ATTEMPTS + 1):
@@ -1032,7 +1065,7 @@ async def run_stats_refresh(version: str) -> bool:
                 if (step_failure := await _run_maintenance_step(name, step)) is not None:
                     failed_steps.append(step_failure)
             if not failed_steps:
-                await _stamp_stats_version(version)
+                await _stamp_stats_version(version, run)
                 logger.info("✅ Stats refresh complete", version=version, stats_version=STATS_VERSION)
                 return True
             if attempt < POST_IMPORT_MAINTENANCE_MAX_ATTEMPTS:
@@ -1046,6 +1079,7 @@ async def run_stats_refresh(version: str) -> bool:
         logger.error("❌ Stats refresh could not complete — it continues at the next start", version=version, error=str(e))
     finally:
         _maintenance_before_page.reset(guard_token)
+        _maintenance_run.reset(run_token)
         _maintenance_version.reset(version_token)
         _maintenance_run_key.reset(run_key_token)
     return False
@@ -1134,8 +1168,9 @@ async def check_file_completion(data: dict[str, Any], data_type: str, message: A
         # queued message, which was otherwise the only durable copy of this
         # coordination state.
         version = str(data.get("version") or EXTRACTION_LATCH_UNKNOWN_VERSION)
+        run = str(data.get("started_at") or LEGACY_RUN)
         try:
-            signals = await latch.record(version, data_type)
+            signals = await latch.record(version, data_type, run)
         except Exception as e:
             logger.error(
                 "❌ Failed to persist extraction_complete latch — requeueing the signal",
@@ -1144,6 +1179,13 @@ async def check_file_completion(data: dict[str, Any], data_type: str, message: A
                 error=str(e),
             )
             await requeue_marker(message, data_type, "latch_write_failed")
+            return True
+
+        if signals is None:
+            # A marker of an older run of this version (late, or redelivered). The newer run's
+            # latch, signals and stamp are not its to touch.
+            marker_backoff.reset()
+            await message.ack()
             return True
 
         # extraction_complete is this type's terminal signal, so it must also
@@ -1189,7 +1231,7 @@ async def check_file_completion(data: dict[str, Any], data_type: str, message: A
         # must not re-sweep the graph. Check while the delivery is still unacked so a
         # database error requeues it (the latch write is idempotent).
         try:
-            already_maintained = await _is_extraction_maintained(version)
+            already_maintained = await _is_extraction_maintained(version, run)
         except Exception as e:
             logger.error(
                 "❌ Could not read maintenance state — requeueing the signal",
@@ -1199,7 +1241,7 @@ async def check_file_completion(data: dict[str, Any], data_type: str, message: A
             await requeue_marker(message, data_type, "maintenance_state_unreadable")
             return True
         if already_maintained:
-            logger.info("✅ Post-import maintenance already stamped for this version — skipping", version=version)
+            logger.info("✅ Post-import maintenance already stamped for this run — skipping", version=version, run=run)
             marker_backoff.reset()
             await message.ack()
             return True
@@ -1218,13 +1260,13 @@ async def check_file_completion(data: dict[str, Any], data_type: str, message: A
 
         # Maintenance now runs detached with its own retry, because the AMQP
         # delivery is no longer available as a retry token.
-        start_post_import_maintenance(version)
+        start_post_import_maintenance(version, run=run)
         return True
 
     return False
 
 
-def start_post_import_maintenance(version: str | None = None) -> None:
+def start_post_import_maintenance(version: str | None = None, run: str = LEGACY_RUN) -> None:
     """Launch post-import maintenance as a detached, single-flight task.
 
     Single-flight matters: extraction_complete can be redelivered (consumer
@@ -1232,11 +1274,20 @@ def start_post_import_maintenance(version: str | None = None) -> None:
     concurrent runs would contend for the same transaction pool the retry logic
     is trying to relieve.
     """
-    global post_import_maintenance_task
+    global post_import_maintenance_task, pending_maintenance, running_maintenance
 
+    key = (version, run)
     if post_import_maintenance_task is not None and not post_import_maintenance_task.done():
-        logger.info("⏳ Post-import maintenance already running — ignoring duplicate trigger")
+        if key == running_maintenance:
+            logger.info("⏳ Post-import maintenance already running — ignoring duplicate trigger", version=version, run=run)
+            return
+        # The trigger is a different run's, and its marker is already acked, so it cannot be dropped:
+        # remember the newest one. The running pass sees it, stops as superseded, and this one starts
+        # when it ends (_maintenance_task_done).
+        pending_maintenance = key
+        logger.info("⏳ Post-import maintenance is running for another run — queued this one", version=version, run=run, running=running_maintenance)
         return
+    pending_maintenance = None
 
     # A full pass covers everything a refresh would do, and its trigger is acked and cannot
     # be replayed, so it always wins. Dropping it for a running refresh would lose the pass.
@@ -1244,13 +1295,50 @@ def start_post_import_maintenance(version: str | None = None) -> None:
         logger.info("⏭️ Stopping the stats refresh — full post-import maintenance takes over")
         stats_refresh_task.cancel()
 
-    task = asyncio.create_task(run_post_import_maintenance(version))
+    task = asyncio.create_task(run_post_import_maintenance(version, run))
     post_import_maintenance_task = task
+    running_maintenance = key
     maintenance_tasks.add(task)
-    task.add_done_callback(maintenance_tasks.discard)
+    task.add_done_callback(_maintenance_task_done)
 
 
-async def run_post_import_maintenance(version: str | None = None) -> bool:
+def _maintenance_task_done(task: asyncio.Task[bool]) -> None:
+    """Forget a finished pass and start the run whose trigger arrived while it ran, if any."""
+    global pending_maintenance, running_maintenance
+
+    maintenance_tasks.discard(task)
+    if task is not post_import_maintenance_task:
+        return
+    running_maintenance = None
+    if pending_maintenance is not None and not shutdown_requested:
+        version, run = pending_maintenance
+        pending_maintenance = None
+        start_post_import_maintenance(version, run)
+
+
+def _run_replaced(version: str | None, run: str) -> bool:
+    """Return True when a newer import has taken over this pass's run.
+
+    Either its trigger is queued behind this pass, or the latch has already moved to a newer
+    run of the version. Such a pass sweeps a graph that is being rewritten and its result is
+    for a run that no longer exists, so it stops instead of retrying or recording a failure.
+    """
+    if version is None:
+        return False
+    if pending_maintenance is not None and pending_maintenance != (version, run):
+        return True
+    return latch.version == version and run_is_older(run, latch.run)
+
+
+def _stop_if_run_replaced(version: str, run: str) -> maintenance_paging.BeforePage:
+    async def before_page() -> None:
+        if _run_replaced(version, run):
+            raise maintenance_paging.MaintenanceStopped(f"a newer run of {version} has taken over")
+
+    return before_page
+
+
+async def run_post_import_maintenance(version: str | None = None, run: str = LEGACY_RUN) -> bool:
     """Run stub cleanup, aggregate stats, and Person credit counts, retrying on failure.
 
     Detached from the extraction_complete delivery (which is acked immediately),
@@ -1272,12 +1360,16 @@ async def run_post_import_maintenance(version: str | None = None) -> bool:
     # an unversioned manual run is only resumable within this call. STATS_VERSION is part
     # of the key so a step the previous code finished is not skipped and then stamped as
     # current.
-    run_key = maintenance_run_key(version) if version is not None else f"adhoc-{time.time_ns()}"
+    run_key = maintenance_run_key(version, run) if version is not None else f"adhoc-{time.time_ns()}"
     token = _maintenance_run_key.set(run_key)
     version_token = _maintenance_version.set(version)
+    run_token = _maintenance_run.set(run)
+    guard_token = _maintenance_before_page.set(_stop_if_run_replaced(version, run) if version is not None else None)
     try:
-        return await _run_post_import_maintenance_attempts(version, failure)
+        return await _run_post_import_maintenance_attempts(version, failure, run)
     finally:
+        _maintenance_before_page.reset(guard_token)
+        _maintenance_run.reset(run_token)
         _maintenance_version.reset(version_token)
         _maintenance_run_key.reset(token)
 
@@ -1300,13 +1392,16 @@ async def _run_maintenance_step(name: str, step: Any) -> str | None:
     return None
 
 
-async def _run_post_import_maintenance_attempts(version: str | None, failure: str) -> bool:
+async def _run_post_import_maintenance_attempts(version: str | None, failure: str, run: str = LEGACY_RUN) -> bool:
     for attempt in range(1, POST_IMPORT_MAINTENANCE_MAX_ATTEMPTS + 1):
         if shutdown_requested:
             logger.warning(
                 "🛑 Shutdown requested — abandoning post-import maintenance",
                 attempt=attempt,
             )
+            return False
+        if _run_replaced(version, run):
+            logger.warning("🛑 A newer run of this version has taken over — stopping this pass", version=version, run=run)
             return False
 
         failed_steps: list[str] = []
@@ -1374,7 +1469,10 @@ async def _run_post_import_maintenance_attempts(version: str | None, failure: st
             # Final step: the durable "graph is final for this dump" stamp. Written
             # only after every step above succeeded.
             if maintenance_ok and version is not None and graph is not None:
-                await _stamp_maintenance_success(version)
+                await _stamp_maintenance_success(version, run)
+        except maintenance_paging.MaintenanceStopped as e:
+            logger.warning("🛑 Post-import maintenance stopped — superseded by a newer run", version=version, run=run, reason=str(e))
+            return False
         except Exception as e:
             logger.error("❌ Post-import maintenance raised", attempt=attempt, error=str(e))
             failure = f"{type(e).__name__}: {e}"
@@ -1391,7 +1489,7 @@ async def _run_post_import_maintenance_attempts(version: str | None, failure: st
             )
             if version is not None and graph is not None:
                 try:
-                    await _record_maintenance_failure(version, failure)
+                    await _record_maintenance_failure(version, failure, run)
                 except Exception as e:
                     logger.error("❌ Could not record maintenance_error", version=version, error=str(e))
             return False
@@ -1443,6 +1541,8 @@ _maintenance_run_key: contextvars.ContextVar[str | None] = contextvars.ContextVa
 # The dump version a pass or refresh is maintaining, whose ExtractionCompletion node takes
 # label_longevity_rank_of. ``None`` for an unversioned run, which has no node to write it on.
 _maintenance_version: contextvars.ContextVar[str | None] = contextvars.ContextVar("maintenance_version", default=None)
+# The run of that version (the marker's started_at), which every write to the node must match.
+_maintenance_run: contextvars.ContextVar[str] = contextvars.ContextVar("maintenance_run", default=LEGACY_RUN)
 
 # Runs before every page of a sweep. Set only by a stats refresh, which has to stop if a
 # new dump starts writing; a full maintenance pass runs after the writers have drained.
@@ -1451,9 +1551,13 @@ _maintenance_before_page: contextvars.ContextVar[maintenance_paging.BeforePage |
 )
 
 
-def maintenance_run_key(version: str) -> str:
-    """Return the checkpoint run key of ``version`` under the current stats version."""
-    return f"{version}@stats-{STATS_VERSION}"
+def maintenance_run_key(version: str, run: str = LEGACY_RUN) -> str:
+    """Return the checkpoint run key of ``version`` and ``run`` under the current stats version.
+
+    The run is part of it so a re-import of the same version does not find the steps of the
+    first import marked done and skip them.
+    """
+    return f"{version}#{run}@stats-{STATS_VERSION}" if run else f"{version}@stats-{STATS_VERSION}"
 
 
 def _node_stat_metrics(node: str) -> list[tuple[tuple[str, ...], str]]:
@@ -1771,7 +1875,7 @@ async def compute_label_longevity_ranks() -> bool:
         result = await label_longevity_rank.compute_label_longevity_ranks(graph, before_batch=_maintenance_before_page.get())
         version = _maintenance_version.get()
         if version is not None:
-            await _store_label_longevity_rank_of(version, result.ranked)
+            await _store_label_longevity_rank_of(version, result.ranked, _maintenance_run.get())
     except maintenance_paging.MaintenanceStopped:
         raise
     except Exception as e:
@@ -1790,7 +1894,7 @@ async def compute_label_longevity_ranks() -> bool:
     return True
 
 
-async def _store_label_longevity_rank_of(version: str, rank_of: int) -> None:
+async def _store_label_longevity_rank_of(version: str, rank_of: int, run: str = LEGACY_RUN) -> None:
     """Record M on ``version``'s ExtractionCompletion node, only when it changed."""
     if graph is None:
         raise RuntimeError("Neo4j driver is not initialized")
@@ -1799,17 +1903,19 @@ async def _store_label_longevity_rank_of(version: str, rank_of: int) -> None:
         result = await session.run(
             """
             MATCH (m:ExtractionCompletion {version: $version})
+            WHERE coalesce(m.run, '') = $run
             FOREACH (_ IN CASE WHEN m.label_longevity_rank_of IS NULL OR m.label_longevity_rank_of <> $rank_of THEN [1] ELSE [] END |
                 SET m.label_longevity_rank_of = $rank_of)
             RETURN count(m) AS stored
             """,
             version=version,
+            run=run,
             rank_of=rank_of,
         )
         record = await result.single()
         await result.consume()
-    if record is None or not record["stored"]:
-        raise RuntimeError(f"No ExtractionCompletion node for version {version!r} to store label_longevity_rank_of on")
+        if record is None or not record["stored"]:
+            await _fail_unmatched_run(session, version, run, "label_longevity_rank_of")
 
 
 async def compute_artist_stats() -> bool:
