@@ -145,3 +145,65 @@ async def test_a_skipped_record_is_stamped_but_not_reprojected(neo4j_driver: Asy
     assert [row["id"] for row in members] == ["10", "11"]  # the stale edge survives: the projection was skipped
     [row] = await run(neo4j_driver, "MATCH (a:Artist {id: '1'}) RETURN a.last_seen_dump AS seen, a.projection_version AS projection")
     assert row == {"seen": D2, "projection": record_version.PROJECTION_VERSION}
+
+
+def dlq_depths(monkeypatch: pytest.MonkeyPatch, depths: dict[str, int | None]) -> None:
+    async def depth(data_type: str, *, dead_letter: bool = False) -> int | None:
+        assert dead_letter, "marking must read the dead-letter queue, not the work queue"
+        return depths.get(data_type, 0)
+
+    monkeypatch.setattr(graphinator, "queue_depth", depth)
+
+
+@pytest.fixture(autouse=True)
+def empty_dead_letter_queues(monkeypatch: pytest.MonkeyPatch) -> None:
+    dlq_depths(monkeypatch, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+async def test_a_dead_lettered_record_is_never_marked_removed_and_replay_clears_an_earlier_mark(
+    neo4j_driver: AsyncDriver, monkeypatch: pytest.MonkeyPatch, path: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    await deliver(neo4j_driver, path, [artist("1", D1), artist("2", D1), artist("3", D1)])
+    # Dump D2: artist 1 unchanged, artist 3 really gone, artist 2's new copy was dead-lettered.
+    await deliver(neo4j_driver, path, [artist("1", D2)])
+
+    # The artists DLQ holds it (a fresh process sees the same broker state, so a restart changes nothing).
+    dlq_depths(monkeypatch, {"artists": 1})
+    assert await complete_dump(neo4j_driver, monkeypatch, D2) is True
+    assert await marks(neo4j_driver) == {"1": (None, None), "2": (None, None), "3": (None, None)}
+
+    # A DLQ that cannot be read marks nothing and fails the step so maintenance retries it.
+    dlq_depths(monkeypatch, {"artists": None})
+    assert await complete_dump(neo4j_driver, monkeypatch, D2) is False
+    assert await marks(neo4j_driver) == {"1": (None, None), "2": (None, None), "3": (None, None)}
+
+    # Once the DLQ is replayed and empty, a record Discogs really removed is marked.
+    dlq_depths(monkeypatch, {})
+    await complete_dump(neo4j_driver, monkeypatch, D2)
+    assert await marks(neo4j_driver) == {"1": (None, None), "2": (True, D2), "3": (True, D2)}
+
+    # Replaying artist 2's dead letter (the same dump's copy) is accepted and clears the mark.
+    await deliver(neo4j_driver, path, [artist("2", D2)])
+    assert await marks(neo4j_driver) == {"1": (None, None), "2": (None, None), "3": (True, D2)}
+    rows = await run(neo4j_driver, "MATCH (a:Artist {id: '2'}) RETURN a.dump_version AS written, a.last_seen_dump AS seen")
+    assert rows == [{"written": D1, "seen": D2}]  # hash unchanged: skipped, yet stamped and unmarked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["single", "batch"])
+async def test_a_type_skipped_for_one_dump_is_marked_by_the_next_clean_dump(
+    neo4j_driver: AsyncDriver, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    await deliver(neo4j_driver, path, [artist("1", D1), artist("2", D1)])
+    await deliver(neo4j_driver, path, [artist("1", D2)])
+    dlq_depths(monkeypatch, {"artists": 3})
+    await complete_dump(neo4j_driver, monkeypatch, D2)
+    assert await marks(neo4j_driver) == {"1": (None, None), "2": (None, None)}
+
+    dlq_depths(monkeypatch, {})
+    await deliver(neo4j_driver, path, [artist("1", D3)])
+    await complete_dump(neo4j_driver, monkeypatch, D3)
+
+    assert await marks(neo4j_driver) == {"1": (None, None), "2": (True, D3)}
