@@ -499,7 +499,10 @@ async def queue_depth(data_type: str) -> int | None:
 
 
 async def dead_letter_depth(data_type: str) -> int | None:
-    """Return the messages in one type's dead-letter queue, or None if the broker cannot be reached.
+    """Return the messages in one type's dead-letter queue, or None when it is unknown.
+
+    Unknown means the broker could not be reached or did not report a message count; the
+    caller treats it as "retry", never as an empty queue.
 
     Opens its own short-lived connection: the service closes ``active_connection`` on purpose
     once every type is idle, and maintenance runs long after that. It never touches
@@ -513,7 +516,12 @@ async def dead_letter_depth(data_type: str) -> int | None:
         connection = await manager.connect()
         channel = await connection.channel()
         declared = await channel.declare_queue(name=catalog_dead_letter_queue_name("graphinator", data_type), passive=True, robust=False)
-        return int(declared.declaration_result.message_count or 0)
+        count = declared.declaration_result.message_count
+        if not isinstance(count, int) or isinstance(count, bool):
+            # An absent count is unknown, not an empty queue: reading it as 0 would let marking run.
+            logger.warning("⚠️ The broker did not report the dead-letter queue depth", data_type=data_type)
+            return None
+        return count
     except Exception as error:
         logger.warning("⚠️ Could not read the dead-letter queue depth", data_type=data_type, error_type=type(error).__name__)
         return None
