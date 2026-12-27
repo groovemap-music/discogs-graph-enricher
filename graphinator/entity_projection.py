@@ -9,11 +9,14 @@ Cypher statements, not two copies that drift apart.
 
 from typing import Any
 
+import structlog
+
 from graphinator.batch_projection import write_artists, write_labels, write_masters, write_releases
 from graphinator.record_version import (
     DUMP_VERSION_FIELD,
     STORED_STATE_COLUMNS,
     Decision,
+    count_unversioned_skips,
     decide,
     record_dump_version,
     record_hash,
@@ -23,13 +26,18 @@ from graphinator.record_version import (
 )
 
 
+logger = structlog.get_logger(__name__)
+
+
 async def _gated(tx: Any, label: str, record: dict[str, Any]) -> list[dict[str, Any]]:
     """Return ``[record]`` carrying its normalized dump_version when this copy may write, else ``[]``.
 
     The same decision the batch projector's ``_select_writes`` makes. A copy older than the
-    dump version the node was written from is skipped, so a dead-letter replay or a delivery
+    newest dump that confirmed the node is skipped, so a dead-letter replay or a delivery
     held across dumps cannot overwrite newer data; an unchanged, unversioned node is stamped.
-    A node an older projection wrote is re-projected even when its content is unchanged.
+    A changed copy without a dump_version is skipped when the node is versioned, counted and
+    logged as a warning. A node an older projection wrote is re-projected even when its
+    content is unchanged. A transaction Neo4j retries counts a held-back copy again.
     """
     existing_result = await tx.run(f"MATCH (n:{label} {{id: $id}}) RETURN {STORED_STATE_COLUMNS}", id=record["id"])
     existing = await existing_result.single()
@@ -40,6 +48,13 @@ async def _gated(tx: Any, label: str, record: dict[str, Any]) -> list[dict[str, 
     decision = decide(stored_hash, stored_version, record_hash(record), version, stored_projection=stored_projection)
     if decision is Decision.STAMP:
         await tx.run(stamp_cypher(label), rows=[{"id": record["id"], DUMP_VERSION_FIELD: version}])
+    elif decision is Decision.UNVERSIONED:
+        logger.warning(
+            "⚠️ Skipped a changed record that carries no dump_version: the graph holds a versioned copy and nothing proves this one is newer. Is the producer stamping dump_version?",
+            label=label,
+            record_id=str(record["id"]),
+            total=count_unversioned_skips(label, 1),
+        )
     if decision is not Decision.WRITE:
         return []
     return [{**record, DUMP_VERSION_FIELD: version}]

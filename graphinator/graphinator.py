@@ -60,7 +60,7 @@ from graphinator.queue_names import (
 from graphinator.queue_names import (
     queue_name as catalog_queue_name,
 )
-from graphinator.record_version import has_invalid_dump_version, has_missing_hash
+from graphinator.record_version import has_invalid_dump_version, has_missing_hash, unversioned_skip_counts
 from graphinator.schema_check import MissingConstraintsError, verify_key_constraints
 
 
@@ -295,6 +295,9 @@ def get_health_data() -> dict[str, Any]:
         "completed_files": list(completed_files),
         # Expected waits, not faults: types whose consumer is cancelled until their terminal marker arrives.
         "awaiting_extraction_complete": types_awaiting_marker(),
+        # Changed records held back since start, per node label, because they carry no dump_version and
+        # the graph holds a versioned copy. Non-zero means a producer stopped stamping dump_version.
+        "unversioned_changes_skipped": unversioned_skip_counts(),
         "timestamp": datetime.now(UTC).isoformat(),
     }
 
@@ -499,7 +502,10 @@ async def queue_depth(data_type: str) -> int | None:
 
 
 async def dead_letter_depth(data_type: str) -> int | None:
-    """Return the messages in one type's dead-letter queue, or None if the broker cannot be reached.
+    """Return the messages in one type's dead-letter queue, or None when it is unknown.
+
+    Unknown means the broker could not be reached or did not report a message count; the
+    caller treats it as "retry", never as an empty queue.
 
     Opens its own short-lived connection: the service closes ``active_connection`` on purpose
     once every type is idle, and maintenance runs long after that. It never touches
@@ -513,7 +519,12 @@ async def dead_letter_depth(data_type: str) -> int | None:
         connection = await manager.connect()
         channel = await connection.channel()
         declared = await channel.declare_queue(name=catalog_dead_letter_queue_name("graphinator", data_type), passive=True, robust=False)
-        return int(declared.declaration_result.message_count or 0)
+        count = declared.declaration_result.message_count
+        if not isinstance(count, int) or isinstance(count, bool):
+            # An absent count is unknown, not an empty queue: reading it as 0 would let marking run.
+            logger.warning("⚠️ The broker did not report the dead-letter queue depth", data_type=data_type)
+            return None
+        return count
     except Exception as error:
         logger.warning("⚠️ Could not read the dead-letter queue depth", data_type=data_type, error_type=type(error).__name__)
         return None
@@ -2030,8 +2041,9 @@ async def mark_removed_records() -> bool:
     clears a mark an earlier run set, like any delivered record.
 
     Skipped, returning True, when the run has no usable ``YYYYMMDD`` version, or when an
-    entity type has no record stamped with this version at all (the producer does not stamp
-    ``dump_version``, or the dump was empty): marking then would flag the whole graph.
+    entity type has no record stamped with this version at all (a producer older than
+    discogs-ingestion v0.6.0, which did not stamp ``dump_version`` yet, or an empty dump):
+    marking then would flag the whole graph.
 
     Returns:
         True if every label was handled, False if a query failed (retried with the pass).

@@ -42,6 +42,7 @@ from graphinator.record_version import (
     PROJECTION_VERSION,
     STORED_STATE_COLUMNS,
     Decision,
+    count_unversioned_skips,
     decide,
     has_invalid_dump_version,
     has_missing_hash,
@@ -868,10 +869,14 @@ class Neo4jBatchProjector:
 
         Keeps one copy per id (the newest version, then the last delivered), then
         compares each against the hash, dump version and projection version the
-        graph holds. A copy older than the stored version is skipped and
-        acknowledged: a newer one already wrote the node. A node an older
-        projection wrote is re-projected even when its content is unchanged. Returns ``(to_write, to_stamp, seen)``, where ``seen`` is every kept versioned record, skipped or not; each record to
-        write carries its normalized ``dump_version``.
+        graph holds. A copy older than the newest dump that confirmed the node is
+        skipped and acknowledged: a newer one already wrote or confirmed it. A changed
+        copy with no dump_version is skipped too when the node is versioned, and counted
+        and logged as a warning (a batch retried after a failed write counts its held-back
+        copies again). A node an older projection wrote is re-projected even when its
+        content is unchanged. Returns ``(to_write, to_stamp, seen)``, where ``seen`` is
+        every kept versioned record, skipped or not; each record to write carries its
+        normalized ``dump_version``.
         """
         kept, superseded = latest_per_id(records, lambda record: record)
         if superseded:
@@ -886,6 +891,7 @@ class Neo4jBatchProjector:
         to_write: list[dict[str, Any]] = []
         to_stamp: list[dict[str, Any]] = []
         stale = 0
+        unversioned = 0
         reprojected = 0
         for record in kept:
             stored_hash, stored_version, stored_projection = stored.get(str(record["id"]), (None, None, None))
@@ -897,10 +903,19 @@ class Neo4jBatchProjector:
                     reprojected += 1
             elif decision is Decision.STAMP:
                 to_stamp.append({"id": record["id"], DUMP_VERSION_FIELD: version})
+            elif decision is Decision.UNVERSIONED:
+                unversioned += 1
             elif stored_version is not None and (version is None or version < stored_version):
                 stale += 1
         if stale:
             self.logger.info("⏭️ Skipped copies older than the graph's version", label=label, skipped=stale)
+        if unversioned:
+            self.logger.warning(
+                "⚠️ Skipped changed records that carry no dump_version: the graph holds a versioned copy and nothing proves these are newer. Is the producer stamping dump_version?",
+                label=label,
+                skipped=unversioned,
+                total=count_unversioned_skips(label, unversioned),
+            )
         if reprojected:
             self.logger.info(
                 "♻️ Re-projecting unchanged records an older projection wrote",

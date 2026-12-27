@@ -2,8 +2,9 @@
 
 Run through ``just demo`` (``scripts/demo.sh`` starts the throwaway Neo4j and RabbitMQ and passes
 their loopback endpoints in ``DEMO_*``). The events are the promoted ``groovemap.catalog-events``
-contract's own ``fixture_payloads`` (one per entity type), each followed by the ``file_complete``
-marker that makes the service flush its batch.
+contract's own ``fixture_payloads`` (one per entity type) in the envelope the producer sends,
+``dump_version`` included, each followed by the ``file_complete`` marker that makes the service
+flush its batch.
 """
 
 from __future__ import annotations
@@ -32,6 +33,9 @@ SOURCE = "discogs"
 ENTITIES: list[str] = CONTRACT["sources"][SOURCE]["entities"]
 EXCHANGE_PREFIX: str = CONTRACT["sources"][SOURCE]["default_exchange_prefix"]
 TIMEOUT_SECONDS = 90
+DUMP_VERSION = "20000101"
+"""The demo's dump version: discogs-ingestion v0.6.0 and later stamp every data event with the
+YYYYMMDD version of the dump it came from, which the contract declares as ``dump_version``."""
 
 
 def build_events() -> list[tuple[str, dict[str, Any]]]:
@@ -40,7 +44,7 @@ def build_events() -> list[tuple[str, dict[str, Any]]]:
     events: list[tuple[str, dict[str, Any]]] = []
     for entity in ENTITIES:
         payload = CONTRACT["fixture_payloads"][SOURCE][entity]
-        events.append((entity, {**payload, "type": "data", "id": f"contract-discogs-{entity}", "sha256": "a" * 64}))
+        events.append((entity, {**payload, "type": "data", "id": f"contract-discogs-{entity}", "sha256": "a" * 64, "dump_version": DUMP_VERSION}))
     for entity in ENTITIES:
         events.append((entity, {"type": "file_complete", "data_type": entity, "timestamp": now, "total_processed": 1, "file": f"demo-{entity}.xml"}))
     return events

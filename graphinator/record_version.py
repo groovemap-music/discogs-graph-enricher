@@ -8,11 +8,24 @@ prunes the newer edges. Every later copy of the newer version then matches nothi
 so the graph stays wrong.
 
 The producer stamps each record with ``dump_version``, the YYYYMMDD version of the
-dump it was extracted from (discogs-ingestion, the same name and format as the
-MusicBrainz producer). Each node stores the version it was written from, and a copy
-older than the stored version is skipped. Records from a producer that does not stamp
-the field yet keep the hash gate, but cannot overwrite a node a versioned record
-already wrote: nothing proves they are newer.
+dump it was extracted from: discogs-ingestion has done so on every data event since
+v0.6.0, and the catalog-events contract this repository pins declares the field (the
+same name and format as the MusicBrainz producer). It is optional in that contract, so
+a record published before it existed still validates.
+
+Each node stores the version it was written from (``dump_version``) and the newest dump
+that delivered it (``last_seen_dump``). A delivery that is unchanged in a newer dump
+confirms the node's content for that dump without rewriting it, so the gate compares an
+incoming copy with the newest dump that confirmed the node, not only the one that wrote
+it: a copy older than that is skipped. Otherwise an edit Discogs reverted (h1, h2, then
+h1 again, unchanged) would let a replayed copy of the middle dump overwrite the newest
+data.
+
+A record without ``dump_version`` keeps the hash gate against nodes no versioned record
+wrote, but cannot overwrite one a versioned record did: nothing proves it is newer. A
+changed copy held back that way is counted (:func:`unversioned_skip_counts`), logged
+as a warning and reported by ``/health``, because a producer that stopped stamping the
+field would otherwise freeze the graph without a word.
 
 The hash gate needs a hash. The catalog-events v1 event schema requires every data
 event to carry ``sha256`` as a string. A record without one cannot be compared: a
@@ -49,8 +62,16 @@ LAST_SEEN_FIELD = "last_seen_dump"
 REMOVED_FIELD = "removed_from_discogs"
 REMOVED_IN_FIELD = "removed_in_dump"
 
-STORED_STATE_COLUMNS = f"n.{HASH_FIELD} AS hash, n.{DUMP_VERSION_FIELD} AS version, n.{PROJECTION_VERSION_FIELD} AS projection"
-"""What the gate reads from a node ``n``: its hash, dump version and projection version."""
+CONFIRMED_VERSION = (
+    f"CASE WHEN n.{LAST_SEEN_FIELD} IS NULL OR n.{LAST_SEEN_FIELD} < n.{DUMP_VERSION_FIELD} THEN n.{DUMP_VERSION_FIELD} ELSE n.{LAST_SEEN_FIELD} END"
+)
+"""The newest dump that confirmed a node ``n``: the later of the dump it was written from and the
+last dump that delivered it. Every versioned delivery at or above it either matched the node's
+content or rewrote it (the write and the ``last_seen_dump`` stamp share one transaction), so a
+copy older than it is older than what the graph holds."""
+
+STORED_STATE_COLUMNS = f"n.{HASH_FIELD} AS hash, {CONFIRMED_VERSION} AS version, n.{PROJECTION_VERSION_FIELD} AS projection"
+"""What the gate reads from a node ``n``: its hash, confirmed dump version and projection version."""
 
 PROJECTION_VERSION = 1
 """The version of what the projection writes for a given record content.
@@ -126,6 +147,9 @@ class Decision(Enum):
     """The content is already in the graph; record the version it is current for."""
     SKIP = "skip"
     """Leave the graph alone: the copy is unchanged, or older than what the graph holds."""
+    UNVERSIONED = "unversioned"
+    """Leave the graph alone, and say so: the content changed, but the copy carries no
+    ``dump_version`` and the node was written or confirmed by a versioned one."""
 
 
 def projection_outdated(stored_hash: str | None, stored_projection: Any) -> bool:
@@ -151,14 +175,17 @@ def decide(
     """Decide whether an incoming copy may write over the node the graph holds.
 
     ``stored_*`` are ``None`` for a missing node and for a stub another record
-    created by reference. ``incoming_hash`` is never ``None``: a record without one
-    is rejected before it reaches the gate (see :func:`record_hash`).
-    ``stored_projection`` is the node's ``projection_version``; a node written by an
-    older projection is re-projected even when its content is unchanged.
+    created by reference. ``stored_version`` is the newest dump that confirmed the node
+    (:data:`CONFIRMED_VERSION`), not only the one it was written from. ``incoming_hash``
+    is never ``None``: a record without one is rejected before it reaches the gate (see
+    :func:`record_hash`). ``stored_projection`` is the node's ``projection_version``; a
+    node written by an older projection is re-projected even when its content is unchanged.
     """
     changed = stored_hash != incoming_hash or projection_outdated(stored_hash, stored_projection)
     if stored_version is not None:
-        if incoming_version is None or incoming_version < stored_version:
+        if incoming_version is None:
+            return Decision.UNVERSIONED if stored_hash != incoming_hash else Decision.SKIP
+        if incoming_version < stored_version:
             return Decision.SKIP
         if incoming_version > stored_version:
             return Decision.WRITE if changed else Decision.SKIP
@@ -169,6 +196,26 @@ def decide(
     if stored_version is None and incoming_version is not None:
         return Decision.STAMP
     return Decision.SKIP
+
+
+_unversioned_skips: dict[str, int] = {}
+
+
+def count_unversioned_skips(label: str, count: int) -> int:
+    """Add ``count`` changed, unversioned copies of ``label`` the gate held back; return the label's total."""
+    total = _unversioned_skips.get(label, 0) + count
+    _unversioned_skips[label] = total
+    return total
+
+
+def unversioned_skip_counts() -> dict[str, int]:
+    """Changed copies held back for carrying no ``dump_version``, per node label, since the process started."""
+    return dict(_unversioned_skips)
+
+
+def reset_unversioned_skip_counts() -> None:
+    """Forget the counts (tests)."""
+    _unversioned_skips.clear()
 
 
 def latest_per_id[T](items: Iterable[T], record_of: Callable[[T], dict[str, Any]]) -> tuple[list[T], list[T]]:

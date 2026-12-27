@@ -90,12 +90,21 @@ including ones the hash check skips, gets `last_seen_dump` set to its dump versi
 dump is complete (all four `extraction_complete` signals arrived and the queues drained),
 post-import maintenance sets `removed_from_discogs = true` and `removed_in_dump` on written
 nodes last seen in an older dump. A partial or failed dump never marks anything, and a record
-that returns in a later dump has the mark cleared. Nodes the dump did not stamp (no
-`dump_version`) are never marked.
+that returns in a later dump has the mark cleared. Marking relies on `dump_version`, which
+discogs-ingestion v0.6.0 and later stamp on every record and the pinned catalog-events
+contract declares: a type with no record stamped for the dump is not marked at all.
 
 Readers must filter on `removed_from_discogs`: that follow-up is theirs, and until it is done
 marked nodes still appear in queries, and merged or deleted releases still count in every
 statistic.
+
+### Replayed and reordered records never replace newer data
+
+Each node records the dump it was written from and the newest dump that delivered it. A
+copy from an older dump (a dead-letter replay, a delivery held across dumps) is skipped and
+acknowledged, edges included. A changed record that carries no `dump_version` cannot replace
+a versioned node either; the service logs a warning and counts it in `/health`
+(`unversioned_changes_skipped`), since it means a producer stopped stamping the field.
 
 ### Retained technical identifiers
 

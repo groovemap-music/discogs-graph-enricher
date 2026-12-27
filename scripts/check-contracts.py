@@ -33,6 +33,15 @@ assert digest(event_schema) == catalog_contract["event_schema_sha256"], (
     f"{event_schema.relative_to(ROOT)} differs from the event_schema_sha256 contract.json pins"
 )
 assert digest(ROOT / "graphinator/catalog_contract.py") == catalog_source["binding_sha256"]
+# The version gate orders copies by the data event's dump_version: the pinned schema must declare
+# it under the name the gate reads. It is optional (additive within v1), so the gate keeps
+# handling records that lack it.
+from graphinator.record_version import DUMP_VERSION_FIELD  # noqa: E402
+
+
+data_event = json.loads(event_schema.read_text())["$defs"]["data"]
+assert DUMP_VERSION_FIELD in data_event["properties"], f"the pinned event schema does not declare {DUMP_VERSION_FIELD}"
+assert DUMP_VERSION_FIELD not in data_event["required"], f"the pinned event schema now requires {DUMP_VERSION_FIELD}; revisit the unversioned path"
 assert digest(ROOT / "contracts/persistence/v1/compatibility.json") == persistence_source["contract_sha256"]
 assert compatibility["contract"] == "groovemap.persistence"
 assert compatibility["version"] == 1

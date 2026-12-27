@@ -90,13 +90,15 @@ dead-lettered again, on its own.
 A replayed record passes the same write gates as any other delivery, including the one that
 keeps an older copy of a record from overwriting a newer one (see
 [deduplication and ordering](../graphinator/README.md#deduplication-and-ordering)). If it
-carries `dump_version` and the node was written from a later dump, it is skipped and
-acknowledged, so a late replay cannot overwrite newer data or prune its edges. Discogs
-ingestion does not stamp `dump_version` yet, and until it does nothing tells a replayed copy
-from a newer one: a record whose content changed in the meantime is overwritten with the
-older copy. Until then, replay an entity's DLQ before the next dump of that entity starts
-loading. After that, a newer dump carries the records, but still replay rather than purge (see removed-record marking below). DLQs are
-capped by broker policy and drop their oldest messages first, so act on them soon.
+carries `dump_version` (discogs-ingestion v0.6.0 and later stamp every record) and a later
+dump wrote or delivered the node, it is skipped and acknowledged, so a late replay cannot
+overwrite newer data or prune its edges, even when Discogs reverted the edit in between. A
+changed record with no `dump_version` cannot overwrite a versioned node either: it is skipped,
+logged as a warning and counted in the health response's `unversioned_changes_skipped`.
+Records dead-lettered by a producer older than v0.6.0 carry no version and, against nodes no
+versioned record has touched yet, still overwrite what they find, so replay those before the
+next dump of that entity loads. Replay rather than purge (see removed-record marking below).
+DLQs are capped by broker policy and drop their oldest messages first, so act on them soon.
 
 **Removed-record marking waits for an empty DLQ.** A record whose new copy was dead-lettered
 is not stamped for its dump, so it would look absent from it. The `removed_record_marking`
@@ -127,6 +129,12 @@ current task. Only `healthy` answers HTTP 200; `starting` and `unhealthy` answer
   `rabbitmq` is `unverified`, `connected`, `down`, or `closed`. `closed` is the deliberate idle
   state after every type has finished and the connection was shut on purpose; it stays
   `healthy`. `neo4j_backoff` lists the entity types the batch engine is holding in backoff.
+- `unversioned_changes_skipped` counts, per node label since the process started, changed
+  records the version gate held back because they carry no `dump_version` while the graph
+  holds a versioned copy. Each batch that holds one back also logs a warning. Every record
+  from discogs-ingestion v0.6.0 or later is stamped, so a count that keeps rising means a
+  producer stopped stamping the field and the graph is no longer taking its changes. It does
+  not change `status`.
 - A type counts as in backoff only while it still holds records, queued or in a retry write.
   Once its held records have all left (written, dead-lettered, or returned to RabbitMQ),
   nothing is waiting on Neo4j, and health follows the next write.

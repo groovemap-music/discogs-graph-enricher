@@ -1,7 +1,7 @@
 {
-  "binding_sha256": "cfcd98aa02612889cb3e9c8eab5eb495b58ed7091dd10bca02fac0629c038e7f",
-  "contract_sha256": "7d5a70024272a61c520512444cd06c4a0e548a3f6bbe988a298843347fdc502a",
-  "migration_transform": "Additive within contract v1: every releases event now carries the canonical companies block (ADR 0011) alongside the identifiers and media blocks it already carried, and keeps its raw country string. Exchange and queue naming, the entity vocabulary, and the generated binding are unchanged, so the promotion is a fixture-payload change only.",
-  "producer_commit": "4fec8dd08370dea0e1b54dbf53e920793a22cb3c",
+  "binding_sha256": "93c74e327255a70528afbb679066b63d01e2911fd30ddf9e5579caea6c9d45f0",
+  "contract_sha256": "29b0607dac0f5bca2ebc8c8dcdde9a33833524173d17aeb8e665f3029dabf04c",
+  "migration_transform": "Additive within contract v1 (discogs-ingestion v0.6.1): the event schema now declares the data event's dump_version, the YYYYMMDD version of the dump a record was extracted from, which the producer stamps on every data event since v0.6.0, and the control events' skipped_lines and skipped_line_counts. None of the three is required, so a message published before they existed still validates. The generated binding gains the SKIPPED_LINES_FIELD and SKIPPED_LINE_COUNTS_FIELD names; exchange and queue naming, the entity vocabulary and the fixture payloads are unchanged.",
+  "producer_commit": "a12ac2d0b27d33a64e44546554e92d902ce63250",
   "producer_repository": "https://github.com/groovemap-music/discogs-ingestion"
 }

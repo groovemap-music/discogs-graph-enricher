@@ -42,6 +42,13 @@ def test_every_demo_event_carries_the_fields_the_event_schema_requires() -> None
             assert set(event) <= set(SCHEMA["$defs"][event["type"]]["properties"])
 
 
+def test_the_demo_data_events_carry_a_dump_version_as_the_producer_stamps_it() -> None:
+    declared = SCHEMA["$defs"]["data"]["properties"]
+    assert "dump_version" in declared, "the pinned contract declares dump_version"
+    for _, event in demo.build_events()[:4]:
+        assert re.fullmatch(r"[0-9]{8}", event["dump_version"])
+
+
 def test_the_demo_data_events_are_the_contracts_fixture_payloads() -> None:
     fixtures = demo.CONTRACT["fixture_payloads"]["discogs"]
     for entity, event in demo.build_events()[:4]:

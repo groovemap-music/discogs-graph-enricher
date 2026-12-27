@@ -35,8 +35,8 @@ entity update.
 ## Correctness rules that also limit work
 
 1. A matching `sha256` skips an unchanged entity and its relationship projection. A
-   copy whose `dump_version` is older than the node's (or that has none, when the node
-   has one) is skipped as well, and a batch keeps one copy per id, so an older copy
+   copy whose `dump_version` is older than the newest dump that wrote or delivered the
+   node (or that has none, when the node has one) is skipped as well, and a batch keeps one copy per id, so an older copy
    never overwrites a newer one. A node an older projection wrote (its
    `projection_version` below the code's) is re-projected even when its hash matches,
    so raising `PROJECTION_VERSION` costs one full re-projection on the next import. All
