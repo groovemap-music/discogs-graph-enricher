@@ -2031,7 +2031,7 @@ async def mark_removed_records() -> bool:
             continue
         if dead_letters:
             logger.warning(
-                "⚠️ Not marking removed records: the dead-letter queue holds records that may still be on Discogs. Replay or purge it, and re-run maintenance",
+                "⚠️ Not marking removed records: the dead-letter queue holds records that may still be on Discogs. Replay the dead letters; this type is marked by the next dump that completes with an empty DLQ",
                 label=label,
                 version=version,
                 dead_letters=dead_letters,

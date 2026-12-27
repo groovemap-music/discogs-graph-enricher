@@ -207,3 +207,4 @@ async def test_a_type_skipped_for_one_dump_is_marked_by_the_next_clean_dump(
     await complete_dump(neo4j_driver, monkeypatch, D3)
 
     assert await marks(neo4j_driver) == {"1": (None, None), "2": (True, D3)}
+
