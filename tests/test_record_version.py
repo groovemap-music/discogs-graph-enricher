@@ -14,18 +14,22 @@ from unittest.mock import AsyncMock
 
 import pytest
 from common.delivery import Settlement
+from structlog.testing import capture_logs
 
 from graphinator.batch_processor import Neo4jBatchProcessor, PendingMessage
 from graphinator.batch_projection import Neo4jBatchProjector
 from graphinator.entity_projection import process_artist, process_label, process_master, process_release
 from graphinator.record_version import (
     PROJECTION_VERSION,
+    STORED_STATE_COLUMNS,
     Decision,
     InvalidDumpVersionError,
     decide,
     has_invalid_dump_version,
     latest_per_id,
     record_dump_version,
+    reset_unversioned_skip_counts,
+    unversioned_skip_counts,
 )
 
 
@@ -204,6 +208,75 @@ class TestOlderCopyAfterNewer:
         assert written["dump_version"] == NEW
 
 
+class TestUnversionedChanges:
+    """F6: a producer that stops stamping dump_version must not freeze the graph silently."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_counts(self) -> None:
+        reset_unversioned_skip_counts()
+
+    @pytest.mark.asyncio
+    async def test_the_batch_path_counts_and_warns_about_changed_unversioned_copies(self) -> None:
+        graph = FakeGraph({"7": ("h-new", NEW), "8": ("h-same", NEW), "9": ("h-old", OLD)})
+
+        with capture_logs() as logs:
+            settlements = await project(
+                graph,
+                "releases",
+                record("releases", "7", "h-changed"),
+                record("releases", "8", "h-same"),
+                record("releases", "9", "h-stale", "20261001"),
+            )
+
+        assert settlements == [Settlement.ACK] * 3
+        assert graph.tx.rows(NODE_WRITES["releases"], "releases") == []
+        # Only the changed, unversioned copy counts: the unchanged one and the stale replay do not.
+        assert unversioned_skip_counts() == {"Release": 1}
+        [warning] = [entry for entry in logs if entry["log_level"] == "warning"]
+        assert "no dump_version" in warning["event"]
+        assert (warning["label"], warning["skipped"], warning["total"]) == ("Release", 1, 1)
+
+        await project(graph, "releases", record("releases", "7", "h-changed-again"))
+        assert unversioned_skip_counts() == {"Release": 2}
+
+    @pytest.mark.asyncio
+    async def test_unversioned_copies_of_unversioned_nodes_are_not_counted(self) -> None:
+        graph = FakeGraph({"7": ("h-a", None)})
+
+        await project(graph, "artists", record("artists", "7", "h-b"))
+
+        assert [row["sha256"] for row in graph.tx.rows(NODE_WRITES["artists"], "artists")] == ["h-b"]
+        assert unversioned_skip_counts() == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data_type", ["artists", "labels", "masters", "releases"])
+    async def test_the_single_record_path_counts_and_warns(self, data_type: str) -> None:
+        tx = SingleRecordTx(("h-new", NEW))
+
+        with capture_logs() as logs:
+            assert await SINGLE[data_type](tx, record(data_type, "7", "h-changed")) is False
+
+        assert len(projection_calls(tx.calls)) == 1, "only the gate read"
+        label = data_type[:-1].capitalize()
+        assert unversioned_skip_counts() == {label: 1}
+        [warning] = [entry for entry in logs if entry["log_level"] == "warning"]
+        assert (warning["label"], warning["record_id"], warning["total"]) == (label, "7", 1)
+
+    def test_health_reports_the_counts(self) -> None:
+        import graphinator.graphinator as service
+        from graphinator.record_version import count_unversioned_skips
+
+        assert service.get_health_data()["unversioned_changes_skipped"] == {}
+        count_unversioned_skips("Master", 3)
+        assert service.get_health_data()["unversioned_changes_skipped"] == {"Master": 3}
+
+
+def test_the_gate_compares_with_the_newest_dump_that_confirmed_the_node() -> None:
+    """F2: the stored version the gate reads is the later of dump_version and last_seen_dump."""
+    assert "n.last_seen_dump" in STORED_STATE_COLUMNS
+    assert STORED_STATE_COLUMNS.count(" AS version") == 1
+
+
 class TestTwoCopiesInOneBatch:
     """E4: two versions of release 9 in one batch."""
 
@@ -295,7 +368,7 @@ SINGLE = {"artists": process_artist, "labels": process_label, "masters": process
 
 def projection_calls(calls: list[Any]) -> list[Any]:
     """The calls that are not the last_seen_dump stamp every delivered record also gets."""
-    return [call for call in calls if "last_seen_dump" not in call[0]]
+    return [call for call in calls if "SET n.last_seen_dump" not in call[0]]
 
 
 class TestSingleRecordPath:
@@ -341,7 +414,8 @@ class TestDecide:
             ((None, None), ("h", None), Decision.WRITE),
             ((None, None), ("h", NEW), Decision.WRITE),
             (("h-new", NEW), ("h-old", OLD), Decision.SKIP),
-            (("h-new", NEW), ("h-old", None), Decision.SKIP),
+            (("h-new", NEW), ("h-old", None), Decision.UNVERSIONED),
+            (("h", NEW), ("h", None), Decision.SKIP),
             (("h-old", OLD), ("h-new", NEW), Decision.WRITE),
             (("h", OLD), ("h", NEW), Decision.SKIP),
             (("h-a", NEW), ("h-b", NEW), Decision.WRITE),

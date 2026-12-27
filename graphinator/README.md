@@ -331,13 +331,17 @@ DATA_TYPES = ["artists", "labels", "masters", "releases"]
   requires, is dead-lettered: the gate has nothing to compare, and it would
   otherwise read as already up to date and be acknowledged without a write.
 - Ensures idempotent operations
-- `dump_version` (the YYYYMMDD dump a record was extracted from, when the producer
-  stamps it) stored on each node. A copy older than the stored version is skipped and
-  acknowledged, so a dead-letter replay or a delivery held across dumps cannot
-  overwrite newer data or prune its edges. A record without `dump_version` keeps the
-  hash gate, but cannot overwrite a node a versioned record wrote. An unchanged node
-  written before versions existed is only stamped. A malformed `dump_version` is
-  dead-lettered.
+- `dump_version` (the YYYYMMDD dump a record was extracted from; discogs-ingestion
+  v0.6.0 and later stamp it on every record, and the pinned catalog-events contract
+  declares it, optional) stored on each node as the dump it was written from, beside
+  `last_seen_dump`, the newest dump that delivered it. A copy older than the newer of
+  the two is skipped and acknowledged, so a dead-letter replay or a delivery held
+  across dumps cannot overwrite newer data or prune its edges, even after Discogs
+  reverted an edit (h1, h2, then h1 unchanged: a replayed h2 is skipped). A record
+  without `dump_version` keeps the hash gate, but cannot overwrite a node a versioned
+  record wrote or confirmed; a changed one held back that way is logged as a warning
+  and counted in `/health` (`unversioned_changes_skipped`). An unchanged node written
+  before versions existed is only stamped. A malformed `dump_version` is dead-lettered.
 - Within one batch, only one copy per id is written: the newest version, then the last
   delivered. Writing both would set the node from one copy and keep the edges of both.
 - `projection_version` (the `PROJECTION_VERSION` in `graphinator/record_version.py` of

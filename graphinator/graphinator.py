@@ -60,7 +60,7 @@ from graphinator.queue_names import (
 from graphinator.queue_names import (
     queue_name as catalog_queue_name,
 )
-from graphinator.record_version import has_invalid_dump_version, has_missing_hash
+from graphinator.record_version import has_invalid_dump_version, has_missing_hash, unversioned_skip_counts
 from graphinator.schema_check import MissingConstraintsError, verify_key_constraints
 
 
@@ -295,6 +295,9 @@ def get_health_data() -> dict[str, Any]:
         "completed_files": list(completed_files),
         # Expected waits, not faults: types whose consumer is cancelled until their terminal marker arrives.
         "awaiting_extraction_complete": types_awaiting_marker(),
+        # Changed records held back since start, per node label, because they carry no dump_version and
+        # the graph holds a versioned copy. Non-zero means a producer stopped stamping dump_version.
+        "unversioned_changes_skipped": unversioned_skip_counts(),
         "timestamp": datetime.now(UTC).isoformat(),
     }
 
@@ -2038,8 +2041,9 @@ async def mark_removed_records() -> bool:
     clears a mark an earlier run set, like any delivered record.
 
     Skipped, returning True, when the run has no usable ``YYYYMMDD`` version, or when an
-    entity type has no record stamped with this version at all (the producer does not stamp
-    ``dump_version``, or the dump was empty): marking then would flag the whole graph.
+    entity type has no record stamped with this version at all (a producer older than
+    discogs-ingestion v0.6.0, which did not stamp ``dump_version`` yet, or an empty dump):
+    marking then would flag the whole graph.
 
     Returns:
         True if every label was handled, False if a query failed (retried with the pass).
