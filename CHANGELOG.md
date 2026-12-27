@@ -3,6 +3,22 @@
 All notable changes to this repository will be recorded here by Commitizen from
 Conventional Commits.
 
+## v0.11.2 (2026-12-27)
+
+### Release notes
+
+#### Before you upgrade
+
+- **Use discogs-ingestion v0.6.0 or later.** Those releases stamp `dump_version` on every data event, and this release relies on it. A replayed or late copy from an older dump no longer replaces newer data, including when an edit was reverted and then restored: the copy is compared with the newest dump that confirmed the record. A changed record that arrives without `dump_version` is held back rather than written. It is logged as a warning and counted in `/health` as `unversioned_changes_skipped`. A rising count means the producer has stopped stamping `dump_version`, so check the producer before anything else.
+- **The v0.11.1 deployment notes still apply.** Deploy this release before or together with catalog-api v0.21.0. Replay dead letters and never purge them. The full notes are in the v0.11.1 section below, under "Before you upgrade".
+- **A dead-letter count the broker does not report is retried, not read as empty.** Removed-record marking waits for a count it can read, so an unreadable count delays marking. It no longer marks records removed as though the dead-letter queue were empty.
+
+### Fix
+
+- **projection**: never let a replayed older record replace newer graph data
+- **maintenance**: read a dead-letter count the broker does not report as unknown
+- **contracts**: pin catalog-events from discogs-ingestion v0.6.1, which declares dump_version
+
 ## v0.11.1 (2026-12-27)
 
 ### Release notes
