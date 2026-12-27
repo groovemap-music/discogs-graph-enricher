@@ -27,7 +27,9 @@ async def test_queue_depth_reads_the_dead_letter_queue_not_the_work_queue(monkey
         dlq = await channel.declare_queue(dead_letter_queue_name("graphinator", "artists"), durable=True, arguments={"x-queue-type": "classic"})
         await work.purge()
         await dlq.purge()
-        manager = AsyncResilientRabbitMQ(connection_url=os.environ["RABBITMQ_URL"], max_retries=3, heartbeat=600, connection_attempts=3, retry_delay=1.0)
+        manager = AsyncResilientRabbitMQ(
+            connection_url=os.environ["RABBITMQ_URL"], max_retries=3, heartbeat=600, connection_attempts=3, retry_delay=1.0
+        )
         managed = await manager.connect()  # the wrapper the service reads depths through
         try:
             await channel.default_exchange.publish(aio_pika.Message(b"{}"), routing_key=dlq.name)
