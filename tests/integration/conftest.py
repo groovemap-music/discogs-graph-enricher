@@ -8,9 +8,19 @@ The statements are the ones promoted in ``contracts/neo4j-schema/v1/constraints.
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
+import aio_pika
 import pytest
+import pytest_asyncio
 from neo4j import GraphDatabase
+
+from graphinator import graphinator
+
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 PINNED_SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "contracts/neo4j-schema/v1/constraints.json").read_text())
@@ -52,3 +62,27 @@ def empty_graph() -> None:
             session.run("MATCH (node) DETACH DELETE node").consume()
     finally:
         driver.close()
+
+
+@pytest_asyncio.fixture
+async def broker_dead_letter_queues(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """The service's four dead-letter queues on the real broker, declared as the service does.
+
+    Removed-record marking reads them, over its own connection built from ``graphinator.config``.
+    The declaration matches the service's (a classic ``.dlq``), so a test that runs after this
+    one declares the same queue without a PRECONDITION_FAILED.
+    """
+    url = os.environ.get("RABBITMQ_URL")
+    if not url:
+        pytest.skip("RABBITMQ_URL not set")
+    monkeypatch.setattr(graphinator, "config", SimpleNamespace(amqp_connection=url))
+    connection = await aio_pika.connect(url)
+    try:
+        channel = await connection.channel()
+        for data_type in graphinator.DATA_TYPES:
+            await channel.declare_queue(
+                graphinator.catalog_dead_letter_queue_name("graphinator", data_type), durable=True, arguments={"x-queue-type": "classic"}
+            )
+        yield
+    finally:
+        await connection.close()

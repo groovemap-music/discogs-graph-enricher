@@ -95,8 +95,20 @@ acknowledged, so a late replay cannot overwrite newer data or prune its edges. D
 ingestion does not stamp `dump_version` yet, and until it does nothing tells a replayed copy
 from a newer one: a record whose content changed in the meantime is overwritten with the
 older copy. Until then, replay an entity's DLQ before the next dump of that entity starts
-loading. After that, purge it instead and let the newer dump carry the records. DLQs are
+loading. After that, a newer dump carries the records, but still replay rather than purge (see removed-record marking below). DLQs are
 capped by broker policy and drop their oldest messages first, so act on them soon.
+
+**Removed-record marking waits for an empty DLQ.** A record whose new copy was dead-lettered
+is not stamped for its dump, so it would look absent from it. The `removed_record_marking`
+step therefore marks nothing for a type whose `.dlq` is not empty: it logs a warning with the
+type and the DLQ count and moves on, and it fails (and is retried) when the queue cannot be
+read. The check reads the broker, so it holds across restarts and for dead letters the
+service never saw (a delivery limit, a body that would not parse). Old leftovers block
+marking until someone clears them. **Replay the DLQ, do not purge it:** a replayed copy is
+stamped and clears any removed mark an earlier release (v0.11.0) set on it, even when its
+content is unchanged, while a purged record stays absent from the dump and is marked removed
+by the next maintenance run. A type skipped for one dump is marked by the next dump that
+completes with an empty DLQ; maintenance is not re-run for a version it already stamped.
 
 ## Operations
 

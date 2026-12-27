@@ -498,6 +498,31 @@ async def queue_depth(data_type: str) -> int | None:
                 await channel.close()
 
 
+async def dead_letter_depth(data_type: str) -> int | None:
+    """Return the messages in one type's dead-letter queue, or None if the broker cannot be reached.
+
+    Opens its own short-lived connection: the service closes ``active_connection`` on purpose
+    once every type is idle, and maintenance runs long after that. It never touches
+    ``active_connection``, ``active_channel`` or the idle state.
+    """
+    if config is None:
+        return None
+    manager = AsyncResilientRabbitMQ(connection_url=config.amqp_connection, max_retries=3, heartbeat=600, connection_attempts=3, retry_delay=2.0)
+    connection = None
+    try:
+        connection = await manager.connect()
+        channel = await connection.channel()
+        declared = await channel.declare_queue(name=catalog_dead_letter_queue_name("graphinator", data_type), passive=True, robust=False)
+        return int(declared.declaration_result.message_count or 0)
+    except Exception as error:
+        logger.warning("⚠️ Could not read the dead-letter queue depth", data_type=data_type, error_type=type(error).__name__)
+        return None
+    finally:
+        if connection is not None:
+            with contextlib.suppress(Exception):
+                await connection.close()
+
+
 async def recover_parked_markers() -> bool:
     """Resubscribe, one type at a time, any type whose extraction_complete is queued with no consumer.
 
@@ -1998,6 +2023,12 @@ async def mark_removed_records() -> bool:
     absent from it: it gets ``removed_from_discogs = true`` and ``removed_in_dump``. A
     record that returns in a later dump has the mark cleared when it is delivered.
 
+    A type whose dead-letter queue is not empty is skipped (logged with the reason, never
+    marked), since a record dead-lettered during the dump has no stamp for it and would be
+    marked removed while still on Discogs. An unreadable queue fails the step so it is retried.
+    Records Discogs really removed are marked once the DLQ is empty. A replayed dead letter
+    clears a mark an earlier run set, like any delivered record.
+
     Skipped, returning True, when the run has no usable ``YYYYMMDD`` version, or when an
     entity type has no record stamped with this version at all (the producer does not stamp
     ``dump_version``, or the dump was empty): marking then would flag the whole graph.
@@ -2013,7 +2044,23 @@ async def mark_removed_records() -> bool:
         return True
 
     ok = True
-    for label in ("Artist", "Label", "Master", "Release"):
+    for data_type, label in (("artists", "Artist"), ("labels", "Label"), ("masters", "Master"), ("releases", "Release")):
+        # A record whose new copy was dead-lettered was never stamped, so it would read as absent
+        # from this dump. Dead letters also reach the DLQ with no word to this code (the broker's
+        # delivery limit, a restart in between), so the durable signal is the DLQ itself.
+        dead_letters = await dead_letter_depth(data_type)
+        if dead_letters is None:
+            logger.error("❌ Not marking removed records: the dead-letter queue could not be read, will retry", label=label, version=version)
+            ok = False
+            continue
+        if dead_letters:
+            logger.warning(
+                "⚠️ Not marking removed records: the dead-letter queue holds records that may still be on Discogs. Replay the dead letters; this type is marked by the next dump that completes with an empty DLQ",
+                label=label,
+                version=version,
+                dead_letters=dead_letters,
+            )
+            continue
         try:
             async with graph.session(database="neo4j") as session:
                 result = await session.run(f"MATCH (n:{label} {{last_seen_dump: $version}}) RETURN count(n) > 0 AS seen", version=version)
