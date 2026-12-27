@@ -163,7 +163,7 @@ def empty_dead_letter_queues(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["single", "batch"])
 async def test_a_dead_lettered_record_is_never_marked_removed_and_replay_clears_an_earlier_mark(
-    neo4j_driver: AsyncDriver, monkeypatch: pytest.MonkeyPatch, path: str, caplog: pytest.LogCaptureFixture
+    neo4j_driver: AsyncDriver, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
     await deliver(neo4j_driver, path, [artist("1", D1), artist("2", D1), artist("3", D1)])
     # Dump D2: artist 1 unchanged, artist 3 really gone, artist 2's new copy was dead-lettered.
