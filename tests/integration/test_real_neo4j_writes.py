@@ -1795,7 +1795,7 @@ async def test_a_maintenance_trigger_takes_over_from_a_refresh(monkeypatch: pyte
 
     graphinator.start_post_import_maintenance("20261201")
     assert await graphinator.post_import_maintenance_task is True
-    full_pass.assert_awaited_once_with("20261201")
+    full_pass.assert_awaited_once_with("20261201", "")
     with pytest.raises(asyncio.CancelledError):
         await refresh
 
