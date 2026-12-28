@@ -355,9 +355,9 @@ async def test_a_marker_cannot_land_while_its_records_are_on_the_broker(stack: S
     at_landing: list[int] = []
     real_record = graphinator.latch.record
 
-    async def record(version: str, data_type: str) -> Any:
+    async def record(version: str, data_type: str, run: str = "") -> Any:
         at_landing.append((await stored())[0])
-        return await real_record(version, data_type)
+        return await real_record(version, data_type, run)
 
     monkeypatch.setattr(graphinator.latch, "record", record)
     await in_backoff_past_the_hold(stack)

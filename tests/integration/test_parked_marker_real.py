@@ -167,7 +167,7 @@ async def stack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Stack]:
     monkeypatch.setattr(graphinator, "shutdown_requested", False)
     monkeypatch.setattr(graphinator, "_recover_consumers", recover)
     monkeypatch.setattr(graphinator, "STUCK_CHECK_INTERVAL", CHECK_INTERVAL)
-    monkeypatch.setattr(graphinator, "start_post_import_maintenance", lambda version=None: maintenance.append(version))
+    monkeypatch.setattr(graphinator, "start_post_import_maintenance", lambda version=None, run="": maintenance.append(version))  # noqa: ARG005
     state.maintenance = maintenance  # type: ignore[attr-defined]
     monkeypatch.setattr(
         graphinator,
