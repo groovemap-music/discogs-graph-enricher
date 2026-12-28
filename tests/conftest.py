@@ -389,16 +389,25 @@ def in_memory_extraction_latch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use an in-memory latch except in tests that explicitly replace it."""
     import graphinator.graphinator as g
 
-    async def load(_version: str) -> set[str]:
+    async def load(_version: str, _run: str = "") -> set[str]:
         return set(g.latch.signals)
 
-    async def persist(_version: str, _signals: set[str]) -> None:
+    async def persist(_version: str, _signals: set[str], _run: str = "") -> None:
         return None
+
+    async def newest_run(_version: str) -> str | None:
+        return None
+
+    async def begin_run(_version: str, _run: str) -> bool:
+        return True
 
     monkeypatch.setattr(g.latch, "load", load)
     monkeypatch.setattr(g.latch, "persist", persist)
+    monkeypatch.setattr(g.latch, "newest_run", newest_run)
+    monkeypatch.setattr(g.latch, "begin_run", begin_run)
     monkeypatch.setattr(g, "_is_extraction_maintained", AsyncMock(return_value=False))
     monkeypatch.setattr(g, "_stamp_maintenance_success", AsyncMock(return_value=None))
     monkeypatch.setattr(g, "_record_maintenance_failure", AsyncMock(return_value=None))
     monkeypatch.setattr(g.latch, "version", None)
+    monkeypatch.setattr(g.latch, "run", "")
     monkeypatch.setattr(g.latch, "lock", asyncio.Lock(), raising=False)

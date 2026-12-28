@@ -121,6 +121,56 @@ stale.
 Shutdown cancels an active maintenance task; because each step is idempotent, a later
 completion signal or explicit operator rerun can safely repeat it.
 
+## Re-importing a dump version
+
+There is one `ExtractionCompletion` node per dump version, and it describes one **run** of that
+version: the marker's `started_at`. discogs-ingestion takes `started_at` from the persisted
+processing phase of the dump (the event carries it since v0.5.0), so a run that resumes after a
+restart keeps it and a forced re-import starts a new one. Maintenance runs once per run: a
+duplicate or redelivered marker of the run changes nothing, and the run's maintenance, checkpoints
+(`<version>#<started_at>@stats-<N>`) and `maintained_at` stamp are its own.
+
+When the first marker of a newer run arrives, the node is reset in place in one transaction:
+`run` changes, `signals` start over with that marker's type, `created_at` becomes that marker's
+arrival (so the newest dump is still the node created last, which is what
+`_latest_extraction_version` reads), and `maintained_at`, `stats_version`, `maintenance_status`,
+`maintenance_error`, `maintenance_failed_at` and `label_longevity_rank_of` are removed. Readers that
+trust the newest node (catalog-api) therefore compute live until the new run is stamped, as they do
+for a new dump. Duplicate nodes of one version, which old releases could create, are folded into
+one (the stamped one survives) or deleted by the same transaction, never left behind with an
+older run's stamp.
+
+To re-import a dump (a repair, or to re-project the current dump after `PROJECTION_VERSION`
+rises):
+
+1. Set `DISCOGS_RELOAD_VERSION=<version>` on discogs-ingestion (v0.6.1 or later) and start it,
+   or trigger a forced extraction. It starts a new state marker, so its markers carry a new
+   `started_at`.
+2. Let all four queues finish. Maintenance starts after the **fourth** `extraction_complete`
+   of that run, whether or not the earlier import was stamped, and not before. The graph is
+   not final until it logs "Post-import maintenance complete" and the node has `maintained_at`.
+3. Unset `DISCOGS_RELOAD_VERSION` afterwards, or the next start reloads again.
+
+A marker of an older run that arrives after a newer run began (a late redelivery) is
+acknowledged and ignored: it cannot complete, reset or stamp the newer run. A marker without
+`started_at` counts as run `""`, which is older than every run, so it is ignored once a run exists.
+
+If a pass is still running when the next run's fourth marker arrives, that trigger is kept (only the
+newest) and started when the running pass ends. The running pass stops at its next page as superseded,
+and neither retries nor records a failure on the new run; its stamp and rank writes only match its own
+run, so an old pass cannot stamp a new one.
+
+**Latch data written before runs existed** has no `run`. A stamped node is history, and the first
+marker with a `started_at` starts a new run in it. An unstamped one with fewer than four signals may
+belong to a run the upgrade interrupted, so it is inherited, with all its duplicates together, only
+when the run started more than five minutes before that node's `created_at`: a run that started
+after its first marker cannot own those signals. The two hosts' clocks may differ, so the margin
+errs towards **not** inheriting. The run then waits for its own four markers and the service logs a
+warning ("Not inheriting"). If the upgrade itself interrupted a run that is then not inherited, that
+run does not complete: re-import that version. Two runs of one version that both started before one
+legacy node was created cannot be told apart; that needs two overlapping imports of one version,
+which the producer does not start.
+
 ## Maintenance completion stamp (`maintained_at`)
 
 `ExtractionCompletion.maintained_at` is the stable, durable signal that the graph is

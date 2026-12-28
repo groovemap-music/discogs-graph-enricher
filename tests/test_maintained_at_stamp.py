@@ -24,24 +24,24 @@ class FakeNodes:
     def __init__(self, nodes: dict[str, dict[str, Any]] | None = None) -> None:
         self.nodes = nodes or {}
 
-    async def load(self, version: str) -> set[str]:
+    async def load(self, version: str, _run: str = "") -> set[str]:
         return set(self.nodes.get(version, {}).get("signals", set()))
 
-    async def persist(self, version: str, signals: set[str]) -> None:
+    async def persist(self, version: str, signals: set[str], _run: str = "") -> None:
         self.nodes.setdefault(version, {}).setdefault("signals", set()).update(signals)
 
-    async def is_maintained(self, version: str) -> bool:
+    async def is_maintained(self, version: str, _run: str = "") -> bool:
         return "maintained_at" in self.nodes.get(version, {})
 
     async def latest(self) -> str | None:
         return list(self.nodes)[-1] if self.nodes else None
 
-    async def stamp(self, version: str) -> None:
+    async def stamp(self, version: str, _run: str = "") -> None:
         node = self.nodes[version]
         node.setdefault("maintained_at", "t0")
         node.pop("maintenance_error", None)
 
-    async def fail(self, version: str, error: str) -> None:
+    async def fail(self, version: str, error: str, _run: str = "") -> None:
         node = self.nodes[version]
         if "maintained_at" not in node:
             node["maintenance_error"] = error
@@ -83,7 +83,7 @@ def steps(monkeypatch: pytest.MonkeyPatch, *, stats_ok: Any = True) -> AsyncMock
 async def test_success_stamps_maintained_at_after_all_four_signals(store: FakeNodes, monkeypatch: pytest.MonkeyPatch) -> None:
     steps(monkeypatch)
     started: list[Any] = []
-    monkeypatch.setattr(g, "start_post_import_maintenance", lambda version=None: started.append(version))
+    monkeypatch.setattr(g, "start_post_import_maintenance", lambda version=None, **_: started.append(version))
 
     for data_type in g.DATA_TYPES:
         message = AsyncMock(spec=AbstractIncomingMessage)
@@ -129,7 +129,7 @@ async def test_unwritable_stamp_fails_the_attempt_and_retries(store: FakeNodes, 
     steps(monkeypatch)
     calls = {"n": 0}
 
-    async def flaky(version: str) -> None:
+    async def flaky(version: str, _run: str = "") -> None:
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("neo4j unavailable")
@@ -157,7 +157,7 @@ async def test_restart_mid_maintenance_resumes_and_stamps(store: FakeNodes, monk
     steps(monkeypatch)
     ran: list[bool] = []
 
-    def start(version: str | None = None) -> None:
+    def start(version: str | None = None, **_: str) -> None:
         ran.append(True)
         assert version == "v1"
 
@@ -177,7 +177,7 @@ async def test_resume_retries_a_previously_failed_pass(store: FakeNodes, monkeyp
     start = MagicMock()
     monkeypatch.setattr(g, "start_post_import_maintenance", start)
     assert await g.resume_pending_maintenance() is True
-    start.assert_called_once_with("v1")
+    start.assert_called_once_with("v1", run="")
 
 
 @pytest.mark.asyncio
@@ -209,7 +209,7 @@ async def test_versions_are_independent(store: FakeNodes, monkeypatch: pytest.Mo
     start = MagicMock()
     monkeypatch.setattr(g, "start_post_import_maintenance", start)
     assert await g.resume_pending_maintenance() is True
-    start.assert_called_once_with("v2")
+    start.assert_called_once_with("v2", run="")
 
 
 @pytest.mark.asyncio

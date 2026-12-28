@@ -214,11 +214,11 @@ async def test_a_refresh_stores_m_before_it_stamps_the_stats_version() -> None:
     graph.rank_rows = [row("1")]
     order: list[str] = []
 
-    async def store(version: str, rank_of: int) -> None:
+    async def store(version: str, rank_of: int, _run: str = "") -> None:
         order.append(f"rank_of={rank_of}")
         graph.rank_of[version] = rank_of
 
-    async def stamp(version: str) -> None:
+    async def stamp(version: str, _run: str = "") -> None:
         order.append(f"stamp {version}")
 
     with (

@@ -42,12 +42,12 @@ class FakeLatchStore:
         self.rows: dict[str, set[str]] = initial or {}
         self.writes: list[tuple[str, set[str]]] = []
 
-    async def load(self, version: str) -> set[str]:
+    async def load(self, version: str, _run: str = "") -> set[str]:
         snapshot = set(self.rows.get(version, set()))
         await asyncio.sleep(0)  # A real database read lets other consumers run.
         return snapshot
 
-    async def persist(self, version: str, signals: set[str]) -> None:
+    async def persist(self, version: str, signals: set[str], _run: str = "") -> None:
         snapshot = set(signals)
         await asyncio.sleep(0)  # Model an in-flight write with frozen parameters.
         self.rows[version] = snapshot
@@ -108,7 +108,7 @@ async def test_failed_duplicate_keeps_previously_committed_signal(latch: FakeLat
     """A failed duplicate must not remove a signal whose first delivery was ACKed."""
     await g.check_file_completion(_signal(), "artists", AsyncMock(spec=AbstractIncomingMessage))
 
-    async def fail(_version: str, _signals: set[str]) -> None:
+    async def fail(_version: str, _signals: set[str], _run: str = "") -> None:
         await asyncio.sleep(0)
         raise RuntimeError("write failed")
 
@@ -126,11 +126,11 @@ async def test_concurrent_failure_does_not_publish_or_erase_signals(latch: FakeL
     """A failed in-flight write leaves committed cache/state intact; redelivery fills the gap."""
     persist = latch.persist
 
-    async def fail_labels(version: str, signals: set[str]) -> None:
+    async def fail_labels(version: str, signals: set[str], run: str = "") -> None:
         if "labels" in signals:
             await asyncio.sleep(0)
             raise RuntimeError("labels write failed")
-        await persist(version, signals)
+        await persist(version, signals, run)
 
     monkeypatch.setattr(g.latch, "persist", fail_labels)
     messages = {data_type: AsyncMock(spec=AbstractIncomingMessage) for data_type in g.DATA_TYPES}
@@ -151,10 +151,10 @@ async def test_inflight_write_is_private_until_commit(latch: FakeLatchStore, mon
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def pause_write(version: str, signals: set[str]) -> None:
+    async def pause_write(version: str, signals: set[str], run: str = "") -> None:
         entered.set()
         await release.wait()
-        await latch.persist(version, signals)
+        await latch.persist(version, signals, run)
 
     monkeypatch.setattr(g.latch, "persist", pause_write)
     message = AsyncMock(spec=AbstractIncomingMessage)
@@ -288,7 +288,7 @@ async def test_latch_write_failure_requeues(monkeypatch: pytest.MonkeyPatch) -> 
     Acking an unpersisted signal loses it exactly as before.
     """
 
-    async def _boom(_version: str, _signals: set[str]) -> None:
+    async def _boom(_version: str, _signals: set[str], _run: str = "") -> None:
         raise RuntimeError("Neo4j unavailable")
 
     monkeypatch.setattr(g.latch, "load", AsyncMock(return_value=set()))

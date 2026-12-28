@@ -457,7 +457,7 @@ async def test_stamp_is_written_when_every_step_succeeds() -> None:
     ):
         assert await g.run_post_import_maintenance("2026-11") is True
 
-    stamp.assert_awaited_once_with("2026-11")
+    stamp.assert_awaited_once_with("2026-11", "")
 
 
 @pytest.mark.asyncio
@@ -489,7 +489,7 @@ async def test_retry_after_a_failed_step_resumes_instead_of_restarting() -> None
 
     assert [n for page in graph.person_pages for n in page] == NAMES, "no person redone, none missed"
     assert [k for k, p in graph.metric_sets if p == "release_count"] == ["Rock", "Punk"], "stats were not recomputed on the retry"
-    stamp.assert_awaited_once_with("2026-11")
+    stamp.assert_awaited_once_with("2026-11", "")
 
 
 @pytest.mark.asyncio

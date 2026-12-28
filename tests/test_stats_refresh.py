@@ -100,14 +100,14 @@ async def test_resume_starts_a_refresh_only_when_one_is_needed() -> None:
         patch.object(g, "start_stats_refresh", return_value=True) as start,
     ):
         assert await g.resume_stats_refresh() is True
-    start.assert_called_once_with("20261101")
+    start.assert_called_once_with("20261101", "")
 
 
 @pytest.mark.asyncio
 async def test_a_second_refresh_is_refused_while_one_runs() -> None:
     release = asyncio.Event()
 
-    async def blocked(_version: str) -> bool:
+    async def blocked(_version: str, _run: str = "") -> bool:
         await release.wait()
         return True
 
@@ -122,7 +122,7 @@ async def test_a_second_refresh_is_refused_while_one_runs() -> None:
 
 @pytest.mark.asyncio
 async def test_a_maintenance_trigger_cancels_a_running_refresh() -> None:
-    async def blocked(_version: str) -> bool:
+    async def blocked(_version: str, _run: str = "") -> bool:
         await asyncio.Event().wait()
         return True
 
@@ -132,7 +132,7 @@ async def test_a_maintenance_trigger_cancels_a_running_refresh() -> None:
         await asyncio.sleep(0)
         g.start_post_import_maintenance("20261201")
         assert await g.post_import_maintenance_task is True
-    full_pass.assert_awaited_once_with("20261201")
+    full_pass.assert_awaited_once_with("20261201", "")
     assert refresh.cancelled()
 
 
@@ -167,7 +167,7 @@ async def test_the_guard_stops_on_a_newer_dump_and_throttles_the_read() -> None:
 async def test_the_stats_stamp_needs_a_driver_and_a_node() -> None:
     with patch.object(g, "graph", None), pytest.raises(RuntimeError, match="not initialized"):
         await g._stamp_stats_version("20261101")
-    with patch.object(g, "graph", graph_returning({"stamped": 0})), pytest.raises(RuntimeError, match="No ExtractionCompletion"):
+    with patch.object(g, "graph", graph_returning({"stamped": 0, "nodes": 0})), pytest.raises(RuntimeError, match="No ExtractionCompletion"):
         await g._stamp_stats_version("20261101")
 
 
@@ -194,7 +194,7 @@ async def test_a_refresh_stamps_only_after_both_sweeps() -> None:
     label, artist, stamp = _sweeps()
     with label, artist, patch.object(g, "_stamp_stats_version", stamp):
         assert await g.run_stats_refresh("20261101") is True
-    stamp.assert_awaited_once_with("20261101")
+    stamp.assert_awaited_once_with("20261101", "")
 
 
 @pytest.mark.asyncio
@@ -256,7 +256,7 @@ async def test_a_refresh_writes_the_genre_and_style_series_and_every_other_stat(
     stamp = AsyncMock()
     with patch.object(g, "graph", graph), patch.object(g, "_stamp_stats_version", stamp):
         assert await g.run_stats_refresh("20261101") is True
-    stamp.assert_awaited_once_with("20261101")
+    stamp.assert_awaited_once_with("20261101", "")
     for key in ("Rock", "Punk"):
         assert {"release_years", "release_year_counts", "first_year"} <= {p for k, p in graph.metric_sets if k == key}
     assert graph.label_pages[0] == ["L1", "L2"]
