@@ -15,6 +15,11 @@ Conventional Commits.
 - **Nodes an older version wrote under an integer reference id are cleaned up by the same import.** Their edges are pruned when the records that referenced them are re-projected, and the stub cleanup then deletes the empty nodes.
 - **A second import of the same dump version runs post-import maintenance once, after its own four markers.** The version's `ExtractionCompletion` node now records the run it describes (the marker's `started_at`, sent by discogs-ingestion since v0.5.0). The first marker of a newer run resets that node in place: signals start over and `maintained_at`, `stats_version` and the other stamps are cleared, so catalog-api computes live until the new run is stamped. A re-import (`DISCOGS_RELOAD_VERSION`) therefore refreshes stub cleanup, removed marking and statistics whether or not the first import was stamped, and a late marker of an older run is ignored. Maintenance checkpoints are keyed `<version>#<started_at>@stats-<N>` for a run with a `started_at`. Unfinished latch data from before this release is inherited only by a run that started before it. See [Re-importing a dump version](docs/file-completion-tracking.md#re-importing-a-dump-version).
 
+#### Fixes
+
+- **A long Neo4j outage no longer crashes the retry delay or strands messages.** The shared runtime (`groovemap-runtime` 0.3.3, was 0.1.0) doubled the retry delay on every failure in a row and overflowed at the 1025th, so `run_delivery` left the message unsettled and the batch engine dropped its batch. Now the delay stays at its cap however long the outage lasts, and a failing wait callback requeues the message without pacing. Redeploy to pick it up.
+- **Check `NEO4J_TLS_ENABLED` and `NEO4J_TLS_VERIFY` before redeploying.** The runtime now reads both strictly: `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off` in any case, and unset or blank keeps the default (TLS off, verify on). `NEO4J_TLS_ENABLED=on` used to be ignored and left Bolt in plaintext; it now turns TLS on, so Neo4j must accept encrypted Bolt. Any other value, such as `enable`, stops the service at start-up with an error naming the variable.
+
 ## v0.11.2 (2026-12-27)
 
 ### Release notes

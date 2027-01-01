@@ -51,8 +51,8 @@ NEO4J_HOST=neo4j                    # Bare host (wrapped as bolt://host:NEO4J_PO
 NEO4J_PORT=7687                     # Used only when NEO4J_HOST is a bare host (default: 7687)
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=groovemap
-NEO4J_TLS_ENABLED=false             # Encrypt Bolt traffic (default: false)
-NEO4J_TLS_VERIFY=true               # Verify the server certificate when TLS is on (default: true)
+NEO4J_TLS_ENABLED=false             # Encrypt Bolt traffic (default: false). true/1/yes/on or false/0/no/off, any case; unset or blank keeps the default; anything else stops start-up
+NEO4J_TLS_VERIFY=true               # Verify the server certificate when TLS is on (default: true). Same accepted values
 
 # RabbitMQ (credentials also support _FILE variants for Docker secrets)
 RABBITMQ_USERNAME=groovemap         # Default: groovemap

@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 PIN = r"[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+"
-PYTHON_LIBRARIES_REVISION = "a81314453ac6d72870d415567d0fac330e5a9278"
+PYTHON_LIBRARIES_REVISION = "a7d41d06190426cb0394cc72a5a48cb9ae63c73f"
 
 
 def _maintained_markdown() -> list[Path]:
