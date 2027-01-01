@@ -3,22 +3,32 @@
 All notable changes to this repository will be recorded here by Commitizen from
 Conventional Commits.
 
-## Unreleased
+## v0.11.3 (2027-01-01)
 
 ### Release notes
 
 #### Before you upgrade
 
+- **Check `NEO4J_TLS_ENABLED` and `NEO4J_TLS_VERIFY` before redeploying.** The runtime now reads both strictly: `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off` in any case, and unset or blank keeps the default (TLS off, verify on). `NEO4J_TLS_ENABLED=on` used to be ignored and left Bolt in plaintext; it now turns TLS on, so Neo4j must accept encrypted Bolt. Any other value, such as `enable`, stops the service at start-up with an error naming the variable.
 - **The first import after this release re-projects every artist, label, master and release once.** `PROJECTION_VERSION` is 2, so records Discogs has not edited are written again, with all their prunes: the write cost of a full load, logged as "Re-projecting unchanged records an older projection wrote". Later imports skip unchanged records again.
+- **Order of deployment.** Run discogs-ingestion v0.6.1 or later: v0.6.0 and later stamp `dump_version` on every record, which this service relies on, and `DISCOGS_RELOAD_VERSION` (a re-import) needs v0.6.1. The run-keyed latch uses the `started_at` it has sent since v0.5.0. Deploy this release before or together with catalog-api v0.21.0, which hides records marked `removed_from_discogs`.
+- **Coming from before v0.11.2?** Also follow the v0.11.2 and v0.11.1 sections below: use discogs-ingestion v0.6.0 or later, replay dead letters and never purge them, and expect the first load to rewrite every record.
+- **musicbrainz-graph-enricher can keep running beside this release.** This service never deletes a `MEMBER_OF` edge that carries `source = 'musicbrainz'`: when the last Discogs end drops it, it marks it `mb_created`, so the MusicBrainz enricher can delete it when it withdraws it too, and a Discogs write that asserts a membership removes the mark. The released musicbrainz-graph-enricher v0.8.0 does not read the new flags, and the mark it does read, `mb_created`, is set and removed as before.
 - **`MEMBER_OF` and `SUBLABEL_OF` edges carry which end lists them.** A membership or label hierarchy exists while at least one end's latest record lists it, and a record with no `members`, `groups`, `parentLabel` or `sublabels` key withdraws its own end, as discogs-ingestion leaves an empty list out. Existing edges get their flags during that import. Readers match these edges by type and need no change.
-- **The MusicBrainz enricher pins this service's `MEMBER_OF` statements.** Re-pin them in musicbrainz-graph-enricher (`scripts/pin-discogs-memberships.py`) from the commit that ships this release.
+- **The MusicBrainz enricher pins this service's `MEMBER_OF` statements.** Re-pinning them (`scripts/pin-discogs-memberships.py` in musicbrainz-graph-enricher, from the commit that ships this release) is part of that service's own next release and does not hold this one up.
 - **Nodes an older version wrote under an integer reference id are cleaned up by the same import.** Their edges are pruned when the records that referenced them are re-projected, and the stub cleanup then deletes the empty nodes.
 - **A second import of the same dump version runs post-import maintenance once, after its own four markers.** The version's `ExtractionCompletion` node now records the run it describes (the marker's `started_at`, sent by discogs-ingestion since v0.5.0). The first marker of a newer run resets that node in place: signals start over and `maintained_at`, `stats_version` and the other stamps are cleared, so catalog-api computes live until the new run is stamped. A re-import (`DISCOGS_RELOAD_VERSION`) therefore refreshes stub cleanup, removed marking and statistics whether or not the first import was stamped, and a late marker of an older run is ignored. Maintenance checkpoints are keyed `<version>#<started_at>@stats-<N>` for a run with a `started_at`. Unfinished latch data from before this release is inherited only by a run that started before it. See [Re-importing a dump version](docs/file-completion-tracking.md#re-importing-a-dump-version).
 
 #### Fixes
 
 - **A long Neo4j outage no longer crashes the retry delay or strands messages.** The shared runtime (`groovemap-runtime` 0.3.3, was 0.1.0) doubled the retry delay on every failure in a row and overflowed at the 1025th, so `run_delivery` left the message unsettled and the batch engine dropped its batch. Now the delay stays at its cap however long the outage lasts, and a failing wait callback requeues the message without pacing. Redeploy to pick it up.
-- **Check `NEO4J_TLS_ENABLED` and `NEO4J_TLS_VERIFY` before redeploying.** The runtime now reads both strictly: `true`, `1`, `yes`, `on` and `false`, `0`, `no`, `off` in any case, and unset or blank keeps the default (TLS off, verify on). `NEO4J_TLS_ENABLED=on` used to be ignored and left Bolt in plaintext; it now turns TLS on, so Neo4j must accept encrypted Bolt. Any other value, such as `enable`, stops the service at start-up with an error naming the variable.
+
+### Fix
+
+- **projection**: one node per Discogs id, memberships kept by either end, removed catno cleared
+- **latch**: key the extraction latch by run so a same-version re-import runs maintenance once
+- **deps**: pin groovemap-runtime v0.3.3 so a long outage no longer strands messages
+- **deps**: update urllib3 to 2.8.1, which fixes four security problems in 2.8.0 (among them CVE-2026-141414)
 
 ## v0.11.2 (2026-12-27)
 
